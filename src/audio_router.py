@@ -16,6 +16,7 @@ import time
 from typing import Callable
 
 import numpy as np
+from scipy import signal
 import sounddevice as sd
 
 
@@ -91,8 +92,14 @@ def list_audio_devices() -> tuple[list[AudioDeviceInfo], list[AudioDeviceInfo]]:
         if info.max_outputs > 0 and "CABLE IN 16CH" not in name.upper():
             outputs.append(info)
 
-    # Sort physical mics by Microphone/Headset first; outputs by CABLE Input first
-    inputs.sort(key=lambda d: (0 if ("MICROPHONE" in d.name.upper() or "HEADSET" in d.name.upper()) else 1, d.name))
+    # Prefer wideband (>=44.1 kHz) physical microphones over narrowband 16 kHz Bluetooth HFP headsets
+    inputs.sort(
+        key=lambda d: (
+            0 if ("MICROPHONE" in d.name.upper() and d.default_sr >= 44100.0) else (1 if d.default_sr >= 44100.0 else 2),
+            0 if "HEADSET" not in d.name.upper() else 1,
+            d.name,
+        )
+    )
     outputs.sort(key=lambda d: (0 if "CABLE INPUT" in d.name.upper() else (1 if d.is_virtual_cable else 2), d.name))
     return inputs, outputs
 
@@ -224,6 +231,7 @@ class AudioRouter:
         self.monitor_enabled: bool = False
         self.last_error: str | None = None
         self.underruns: int = 0
+        self._in_sr: int = SAMPLE_RATE
 
     def set_processor(self, fn: Callable[[np.ndarray], np.ndarray]) -> None:
         with self._lock:
@@ -358,10 +366,28 @@ class AudioRouter:
             out_i = sd.query_devices(out_dev)
             ic = min(2, max(1, int(in_i["max_input_channels"])))
             oc = min(2, max(1, int(out_i["max_output_channels"])))
-            self._in_stream = sd.InputStream(
-                device=in_dev, samplerate=SAMPLE_RATE, channels=ic, dtype="float32",
-                blocksize=block_size, latency=lat, callback=_in_cb,
-            )
+            native_in_sr = int(round(float(in_i.get("default_samplerate") or SAMPLE_RATE)))
+            try_in_rates = [SAMPLE_RATE] if native_in_sr < 32000 else [SAMPLE_RATE, native_in_sr]
+            if native_in_sr not in try_in_rates and native_in_sr > 0:
+                try_in_rates.append(native_in_sr)
+
+            in_opened = False
+            in_exc: Exception | None = None
+            for sr_try in try_in_rates:
+                try:
+                    blk_try = max(64, int(round(block_size * sr_try / SAMPLE_RATE)))
+                    self._in_stream = sd.InputStream(
+                        device=in_dev, samplerate=sr_try, channels=ic, dtype="float32",
+                        blocksize=blk_try, latency=lat, callback=_in_cb,
+                    )
+                    self._in_sr = sr_try
+                    in_opened = True
+                    break
+                except Exception as exc_sr:
+                    in_exc = exc_sr
+            if not in_opened and in_exc is not None:
+                raise in_exc
+
             self._out_stream = sd.OutputStream(
                 device=out_dev, samplerate=SAMPLE_RATE, channels=oc, dtype="float32",
                 blocksize=block_size, latency=lat, callback=_out_cb,
@@ -432,6 +458,10 @@ class AudioRouter:
                 chunk = self._in_queue.get(timeout=0.05)
             except queue.Empty:
                 continue
+
+            if self._in_sr != SAMPLE_RATE and self._in_sr > 0:
+                g = int(np.gcd(SAMPLE_RATE, self._in_sr))
+                chunk = signal.resample_poly(chunk, SAMPLE_RATE // g, self._in_sr // g).astype(np.float32)
 
             t0 = time.perf_counter()
             with self._lock:

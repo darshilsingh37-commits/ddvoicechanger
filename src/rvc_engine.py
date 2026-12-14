@@ -33,7 +33,7 @@ F0_MEL_MAX = 1127.0 * np.log(1.0 + 1100.0 / 700.0)
 
 @dataclass
 class RVCConfig:
-    pitch_shift: float = 11.5      # Semitones (+10 to +12 for sweet female tone, 0 for female->female)
+    pitch_shift: float = 10.0      # Semitones (+8 to +11 for natural male->female, 0 for female->female)
     block_ms: int = 160            # Processing chunk size in ms (120-240 ms)
     context_ms: int = 800          # Past audio context in ms for ContentVec self-attention
     crossfade_ms: int = 18         # SOLA crossfade duration in ms
@@ -72,10 +72,10 @@ class RVCOnnxEngine:
         if meta_path.exists():
             meta = json.loads(meta_path.read_text(encoding="utf-8"))
         else:
-            meta = {"sr": 40000, "f0": 1, "emb_channels": 768, "default_pitch_shift": 11.5}
+            meta = {"sr": 40000, "f0": 1, "emb_channels": 768, "default_pitch_shift": 10}
         self.model_sr: int = int(meta.get("sr", 40000))
         self.use_f0: bool = bool(meta.get("f0", 1))
-        self.cfg.pitch_shift = float(meta.get("default_pitch_shift", 11.5))
+        self.cfg.pitch_shift = float(meta.get("default_pitch_shift", 10))
 
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
@@ -99,11 +99,10 @@ class RVCOnnxEngine:
 
         self._post_sos = np.vstack(
             [
-                signal.butter(2, 105.0, btype="highpass", fs=48000, output="sos"),
-                _design_peaking_sos(340.0, -2.8, 0.9, 48000),  # Lighten low-mid boxiness for sweeter tone
-                _design_peaking_sos(2700.0, 1.6, 1.0, 48000),  # Gentle sweet vocal presence
-                _design_peaking_sos(4600.0, -4.0, 1.4, 48000), # Smooth out HiFiGAN metallic buzz
-                _design_peaking_sos(9500.0, 2.4, 0.9, 48000),  # Silky airy brightness
+                signal.butter(2, 85.0, btype="highpass", fs=48000, output="sos"),
+                _design_peaking_sos(230.0, 2.2, 1.0, 48000),   # Natural female chest warmth
+                _design_peaking_sos(4700.0, -3.2, 1.4, 48000), # Reduce HiFiGAN metallic buzz
+                _design_peaking_sos(8000.0, 1.6, 0.9, 48000),  # Crisp vocal air
             ]
         )
         self._post_zi = np.zeros((self._post_sos.shape[0], 2), dtype=np.float64)
@@ -186,9 +185,9 @@ class RVCOnnxEngine:
         if abs(self.cfg.pitch_shift) > 0.01:
             f0 = np.where(f0 > 0.0, f0 * (2.0 ** (self.cfg.pitch_shift / 12.0)), 0.0)
 
-        # Soft clamp voiced F0 into natural sweet speaking range to prevent harsh squeaks
+        # Soft clamp voiced F0 into natural speaking range to prevent harsh squeaks
         if self.cfg.pitch_shift >= 4.0:
-            f0 = np.where(f0 > 0.0, np.clip(f0, 150.0, 380.0), 0.0)
+            f0 = np.where(f0 > 0.0, np.clip(f0, 130.0, 360.0), 0.0)
         else:
             f0 = np.where(f0 > 0.0, np.clip(f0, 65.0, 480.0), 0.0)
 
@@ -314,6 +313,6 @@ class RVCOnnxEngine:
                 y = np.concatenate([np.zeros(pad, dtype=np.float32), self._out_fifo])
                 self._out_fifo = np.zeros(0, dtype=np.float32)
 
-            # 2. Post-RVC sweet girl polish + de-harsh EQ + clean headroom limiter
+            # 2. Post-RVC studio warmth + de-harsh EQ + soft limiter
             y64, self._post_zi = signal.sosfilt(self._post_sos, y.astype(np.float64), zi=self._post_zi)
-            return (0.90 * np.tanh((y64.astype(np.float32) * 0.95) / 0.90)).astype(np.float32)
+            return (0.92 * np.tanh((y64.astype(np.float32) * 1.15) / 0.92)).astype(np.float32)

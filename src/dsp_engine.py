@@ -35,27 +35,27 @@ DSP_PRESETS: dict[str, DSPPreset] = {
         name="Deep Bass Male",
         pitch_semitones=-3.4,
         formant_semitones=-2.5,
-        low_shelf_db=4.5,
-        mid_cut_db=-2.5,
-        presence_db=3.2,
-        air_db=1.5,
-        comp_threshold_db=-22.0,
-        comp_ratio=3.0,
-        makeup_db=6.0,
-        gate_threshold_db=-46.0,
+        low_shelf_db=3.2,
+        mid_cut_db=-2.0,
+        presence_db=2.2,
+        air_db=1.2,
+        comp_threshold_db=-18.0,
+        comp_ratio=2.4,
+        makeup_db=2.5,
+        gate_threshold_db=-52.0,
     ),
     "broadcast": DSPPreset(
         name="Broadcast Studio",
         pitch_semitones=-0.9,
         formant_semitones=-0.5,
-        low_shelf_db=4.2,
-        mid_cut_db=-3.0,
-        presence_db=4.5,
-        air_db=2.8,
-        comp_threshold_db=-22.0,
-        comp_ratio=3.4,
-        makeup_db=6.5,
-        gate_threshold_db=-46.0,
+        low_shelf_db=3.0,
+        mid_cut_db=-2.2,
+        presence_db=3.2,
+        air_db=2.0,
+        comp_threshold_db=-18.0,
+        comp_ratio=2.6,
+        makeup_db=3.0,
+        gate_threshold_db=-52.0,
     ),
     "bypass": DSPPreset(
         name="Clean Mic",
@@ -68,7 +68,7 @@ DSP_PRESETS: dict[str, DSPPreset] = {
         comp_threshold_db=-12.0,
         comp_ratio=1.2,
         makeup_db=0.0,
-        gate_threshold_db=-55.0,
+        gate_threshold_db=-58.0,
     ),
 }
 
@@ -145,6 +145,7 @@ class DSPEngine:
         self._eq_zi: np.ndarray = np.empty((0, 2), dtype=np.float64)
         self._gate_gain = 1.0
         self._comp_env = 0.0
+        self._comp_gain = 1.0
 
         self.set_preset(self.preset)
 
@@ -178,6 +179,7 @@ class DSPEngine:
         self._eq_zi.fill(0.0)
         self._gate_gain = 1.0
         self._comp_env = 0.0
+        self._comp_gain = 1.0
 
     def _wsola_pitch_shift(self, x: np.ndarray, pitch_ratio: float) -> np.ndarray:
         """Time-scale by 1/pitch_ratio via WSOLA, then resample by pitch_ratio -> exact length."""
@@ -202,8 +204,10 @@ class DSPEngine:
             if hi > lo and np.max(np.abs(self._wsola_tail)) > 1e-4:
                 search_region = self._in_fifo[lo : hi + self.overlap]
                 corr = signal.correlate(search_region, self._wsola_tail, mode="valid")
-                if len(corr) > 0:
-                    best_pos = lo + int(np.argmax(corr))
+                energy = np.convolve(search_region * search_region, np.ones(self.overlap, dtype=np.float32), mode="valid")
+                ncc = corr / (np.sqrt(np.maximum(energy, 1e-8)) + 1e-6)
+                if len(ncc) > 0:
+                    best_pos = lo + int(np.argmax(ncc))
 
             frame = self._in_fifo[best_pos : best_pos + self.win_len]
             head = frame[: self.overlap] * self.fade_in + self._wsola_tail * self.fade_out
@@ -258,8 +262,11 @@ class DSPEngine:
             over = env_db - p.comp_threshold_db
             gain_db -= over * (1.0 - 1.0 / p.comp_ratio)
 
-        y = x * float(10.0 ** (gain_db / 20.0))
-        return (0.92 * np.tanh(y / 0.92)).astype(np.float32)
+        target_gain = float(10.0 ** (gain_db / 20.0))
+        gain_curve = np.linspace(self._comp_gain, target_gain, len(x), dtype=np.float32)
+        self._comp_gain = target_gain
+        y = x * gain_curve
+        return (0.95 * np.tanh(y / 0.95)).astype(np.float32)
 
     def process(self, audio_in: np.ndarray) -> np.ndarray:
         n = len(audio_in)

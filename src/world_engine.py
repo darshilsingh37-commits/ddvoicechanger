@@ -54,8 +54,8 @@ class WorldFemaleEngine:
             [
                 signal.butter(2, 95.0, btype="highpass", fs=48000, output="sos"),
                 _design_peaking_sos(320.0, -1.5, 1.0, 48000),  # Remove boxy mud
-                _design_peaking_sos(3200.0, 1.5, 1.1, 48000),  # Gentle clarity
-                _design_peaking_sos(5500.0, -1.8, 1.2, 48000), # Smooth sibilance
+                _design_peaking_sos(3000.0, 1.2, 1.0, 48000),  # Gentle clarity
+                _design_peaking_sos(5500.0, -2.5, 1.2, 48000), # Smooth sibilance & vocoder shimmer
             ]
         )
         self._post_zi = np.zeros((self._post_sos.shape[0], 2), dtype=np.float64)
@@ -103,6 +103,16 @@ class WorldFemaleEngine:
             if gate_db is not None:
                 self.cfg.gate_db = float(gate_db)
 
+    @staticmethod
+    def _smooth_voiced_f0(f0: np.ndarray) -> np.ndarray:
+        """3-point median filter on voiced frames to eliminate aspirate octave spikes."""
+        out = f0.copy()
+        if len(out) >= 3:
+            for k in range(1, len(out) - 1):
+                if out[k] > 0.0 and out[k - 1] > 0.0 and out[k + 1] > 0.0:
+                    out[k] = float(np.median(f0[k - 1 : k + 2]))
+        return out
+
     def _convert_window(self, x48: np.ndarray) -> np.ndarray:
         # Soft-limit input peaks above 0.55 so CheapTrick + WORLD synthesis never overshoots
         in_safe = (0.60 * np.tanh(x48 / 0.60)).astype(np.float32)
@@ -110,8 +120,10 @@ class WorldFemaleEngine:
         x16 = np.ascontiguousarray(signal.resample_poly(x48_pad, 1, 3), dtype=np.float64)
         x24 = np.ascontiguousarray(signal.resample_poly(x48_pad, 1, 2), dtype=np.float64)
 
-        f0, t_f0 = pw.harvest(x16, 16000, frame_period=10.0, f0_floor=65.0, f0_ceil=400.0)
-        f0 = pw.stonemask(x24, f0, t_f0, self.work_sr)
+        f0, t_f0 = pw.dio(
+            x16, 16000, frame_period=10.0, f0_floor=65.0, f0_ceil=400.0, channels_in_octave=4.0, speed=1
+        )
+        f0 = self._smooth_voiced_f0(pw.stonemask(x24, f0, t_f0, self.work_sr))
         sp = pw.cheaptrick(x24, f0, t_f0, self.work_sr)
         ap = pw.d4c(x24, f0, t_f0, self.work_sr)
 
@@ -142,11 +154,8 @@ class WorldFemaleEngine:
         if len(y48) > self.pad_48k + self.block_48k:
             y48 = y48[: -self.pad_48k]
 
-        # Normalize excessive synthesis peak back to clean non-clipping range
-        pk = float(np.max(np.abs(y48)))
-        if pk > 0.72:
-            y48 = y48 * (0.72 / pk)
-        return y48
+        # Fixed headroom scaling avoids per-block volume jumping / pumping
+        return (y48 * 0.78).astype(np.float32)
 
     def _sola_append(self, synth_48k: np.ndarray) -> np.ndarray:
         need = self.block_48k + self.cf_48k + self.sola_48k

@@ -55,7 +55,7 @@ MODE_LABELS = {
     "indian_female": "Indian Female (Crystal HD)",
     "deep_bass": "Deep Bass Male",
     "broadcast": "Broadcast Studio",
-    "indian_female_ai": "Sweet Girl AI (RVC)",
+    "indian_female_ai": "Indian Female AI (RVC)",
     "bypass": "Clean Mic",
 }
 
@@ -248,7 +248,7 @@ class EngineState:
         self.router.monitor_enabled = False
         self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-62.0)
         if self.rvc is not None:
-            self.rvc.update_config(pitch_shift=11.5, block_ms=160, gate_db=-52.0)
+            self.rvc.update_config(pitch_shift=10.0, block_ms=160, gate_db=-52.0)
         self.apply_mode(self.mode)
 
     # ---------------------------------------------- Call & Mic Auto-Switch --
@@ -264,7 +264,7 @@ class EngineState:
             if self.input_idx is None or self.output_idx is None:
                 raise RuntimeError("No valid microphone or CABLE Input device found.")
 
-            prebuf = 180 if self.mode == "indian_female_ai" else (100 if self.mode == "indian_female" else 40)
+            prebuf = 180 if self.mode == "indian_female_ai" else (100 if self.mode == "indian_female" else 60)
             self.router.start(
                 input_device=self.input_idx,
                 output_device=self.output_idx,
