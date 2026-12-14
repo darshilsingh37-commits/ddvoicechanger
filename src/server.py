@@ -1,11 +1,13 @@
-"""FastAPI backend + standalone Edge app launcher for ddvoicechanger (VoxForge)."""
+"""FastAPI backend, background call-detection, auto-mic switcher, and Edge UI launcher."""
 
 from __future__ import annotations
 
 import asyncio
+import atexit
 from contextlib import asynccontextmanager
 import os
 from pathlib import Path
+import signal
 import socket
 import subprocess
 import threading
@@ -20,12 +22,18 @@ import uvicorn
 from src.audio_router import (
     AudioRouter,
     find_virtual_cable_output,
+    get_windows_default_mic,
     get_windows_default_output_name,
+    is_windows_default_mic_virtual,
     is_windows_default_output_virtual,
     list_audio_devices,
     refresh_portaudio,
+    restore_normal_mic,
     restore_windows_speaker_default,
+    set_cable_as_default_mic,
 )
+from src.call_monitor import CallMonitor
+from src.call_popup import CallOverlayManager
 from src.dsp_engine import DSP_PRESETS, DSPEngine, DSPPreset
 from src.rvc_engine import RVCOnnxEngine
 
@@ -33,6 +41,13 @@ ROOT_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT_DIR / "models"
 WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 VBCABLE_EXE = ROOT_DIR / "drivers" / "vbcable" / "VBCABLE_Setup_x64.exe"
+
+MODE_LABELS = {
+    "indian_female": "Indian Female (AI)",
+    "deep_bass": "Deep Bass Male",
+    "broadcast": "Broadcast Studio",
+    "bypass": "Clean Mic",
+}
 
 
 class EngineState:
@@ -50,11 +65,53 @@ class EngineState:
         self.gate_db = DSP_PRESETS["deep_bass"].gate_threshold_db
         self.block_ms = 160
         self.monitor_enabled = False
+        self.auto_switch_mic = True
+        self.keep_in_background = True
+
         self.input_idx: int | None = None
         self.output_idx: int | None = None
         self.monitor_idx: int | None = None
 
+        # Call-aware switching state
+        self.saved_normal_mic_id: str | None = None
+        self.saved_normal_mic_name: str = ""
+        self.default_mic_is_virtual: bool = False
+        self.active_call_app: str | None = None
+        self.call_prompt_pending: bool = False
+        self.switched_for_call: bool = False
+
+        self.port: int = 8765
+        self._edge_proc: subprocess.Popen | None = None
+        self._state_lock = threading.Lock()
+        self._shutting_down = False
+
+        # Ensure Windows default mic & speaker start on normal hardware devices (never CABLE)
+        if is_windows_default_mic_virtual():
+            restore_normal_mic()
+        if is_windows_default_output_virtual():
+            restore_windows_speaker_default()
+
+        self._snapshot_normal_mic()
         self._select_default_devices()
+
+        self.overlay = CallOverlayManager(
+            on_switch_to_cable=lambda mode_override: self.activate_cable_mode(mode_override, for_call=True),
+            on_switch_to_normal=lambda: self.deactivate_cable_mode(reason="manual"),
+            on_dismiss=self._dismiss_call_prompt,
+            on_open_studio=self.open_studio_window,
+            on_quit=self.quit_application,
+        )
+        self.call_monitor = CallMonitor(
+            on_call_started=self._on_call_started,
+            on_call_ended=self._on_call_ended,
+        )
+
+    def _snapshot_normal_mic(self) -> None:
+        mic_id, mic_name = get_windows_default_mic()
+        if mic_name and "CABLE" not in mic_name.upper():
+            self.saved_normal_mic_id = mic_id
+            self.saved_normal_mic_name = mic_name
+        self.default_mic_is_virtual = is_windows_default_mic_virtual()
 
     def _select_default_devices(self) -> None:
         inputs, outputs = list_audio_devices()
@@ -112,6 +169,8 @@ class EngineState:
         gate_db: float | None = None,
         block_ms: int | None = None,
         monitor_enabled: bool | None = None,
+        auto_switch_mic: bool | None = None,
+        keep_in_background: bool | None = None,
     ) -> None:
         if pitch is not None:
             self.pitch = float(pitch)
@@ -124,6 +183,10 @@ class EngineState:
         if monitor_enabled is not None:
             self.monitor_enabled = bool(monitor_enabled)
             self.router.monitor_enabled = self.monitor_enabled
+        if auto_switch_mic is not None:
+            self.auto_switch_mic = bool(auto_switch_mic)
+        if keep_in_background is not None:
+            self.keep_in_background = bool(keep_in_background)
 
         if self.mode == "indian_female":
             if self.rvc is not None:
@@ -136,16 +199,173 @@ class EngineState:
             custom.gate_threshold_db = self.gate_db
             self.dsp.set_preset(custom)
 
+    # ---------------------------------------------- Call & Mic Auto-Switch --
+    def activate_cable_mode(self, mode_override: str | None = None, for_call: bool = False) -> None:
+        with self._state_lock:
+            if mode_override and mode_override in MODE_LABELS:
+                if mode_override == "indian_female" and self.rvc is None:
+                    mode_override = "deep_bass"
+                self.apply_mode(mode_override)
+            else:
+                self.apply_mode(self.mode)
+
+            self._snapshot_normal_mic()
+            self._select_default_devices()
+            if self.input_idx is None or self.output_idx is None:
+                raise RuntimeError("No valid microphone or CABLE Input device found.")
+
+            self.router.start(
+                input_device=self.input_idx,
+                output_device=self.output_idx,
+                monitor_device=self.monitor_idx,
+                block_size=480,
+                monitor_enabled=self.monitor_enabled,
+            )
+            if self.auto_switch_mic or for_call:
+                set_cable_as_default_mic()
+                self.default_mic_is_virtual = True
+            self.call_prompt_pending = False
+            self.switched_for_call = for_call or (self.active_call_app is not None)
+            if self.active_call_app:
+                self.overlay.show_active_pill(self.active_call_app, MODE_LABELS.get(self.mode, self.mode))
+
+    def deactivate_cable_mode(self, reason: str = "manual") -> str:
+        with self._state_lock:
+            was_switched = self.router.running or is_windows_default_mic_virtual()
+            self.router.stop()
+            self.call_prompt_pending = False
+            self.switched_for_call = False
+            _, restored_name = restore_normal_mic(self.saved_normal_mic_id)
+            self.default_mic_is_virtual = is_windows_default_mic_virtual()
+            if restored_name and "CABLE" not in restored_name.upper():
+                self.saved_normal_mic_name = restored_name
+
+            if reason == "hangup" and was_switched:
+                self.overlay.show_restored_notice(self.saved_normal_mic_name or "Normal Microphone")
+            else:
+                self.overlay.hide_popup()
+            return self.saved_normal_mic_name
+
+    def _on_call_started(self, app_name: str) -> None:
+        self.active_call_app = app_name
+        if self.router.running:
+            if self.auto_switch_mic and not is_windows_default_mic_virtual():
+                self._snapshot_normal_mic()
+                set_cable_as_default_mic()
+                self.default_mic_is_virtual = True
+            self.switched_for_call = True
+            self.overlay.show_active_pill(app_name, MODE_LABELS.get(self.mode, self.mode))
+            return
+
+        # Keep default on normal mic and ask user whether to switch this call to CABLE
+        self._snapshot_normal_mic()
+        if is_windows_default_mic_virtual():
+            restore_normal_mic(self.saved_normal_mic_id)
+            self.default_mic_is_virtual = False
+        self.call_prompt_pending = True
+        self.overlay.show_call_prompt(app_name, self.mode)
+
+    def _on_call_ended(self, app_name: str) -> None:
+        self.active_call_app = None
+        if self.switched_for_call or is_windows_default_mic_virtual():
+            self.deactivate_cable_mode(reason="hangup")
+        else:
+            self.call_prompt_pending = False
+            self.overlay.hide_popup()
+
+    def _dismiss_call_prompt(self) -> None:
+        self.call_prompt_pending = False
+        self.call_monitor.dismiss_current()
+
+    def open_studio_window(self) -> None:
+        if self._edge_proc is not None and self._edge_proc.poll() is None:
+            return
+        url = f"http://127.0.0.1:{self.port}"
+        edge_paths = [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ]
+        for edge in edge_paths:
+            if os.path.exists(edge):
+                user_data = ROOT_DIR / ".edge_profile"
+                proc = subprocess.Popen(
+                    [
+                        edge,
+                        f"--app={url}",
+                        "--window-size=1000,790",
+                        f"--user-data-dir={user_data}",
+                        "--no-first-run",
+                    ]
+                )
+                self._edge_proc = proc
+
+                def _watch() -> None:
+                    proc.wait()
+                    self._edge_proc = None
+                    # Always ensure normal mic is restored when user closes the window
+                    if self.router.running or is_windows_default_mic_virtual():
+                        self.deactivate_cable_mode(reason="window_close")
+                    if not self.keep_in_background and not self._shutting_down:
+                        self.quit_application()
+
+                threading.Thread(target=_watch, daemon=True).start()
+                return
+        webbrowser.open(url)
+
+    def quit_application(self) -> None:
+        if self._shutting_down:
+            return
+        self._shutting_down = True
+        try:
+            self.call_monitor.stop()
+        except Exception:
+            pass
+        try:
+            self.deactivate_cable_mode(reason="quit")
+        except Exception:
+            pass
+        try:
+            if self._edge_proc is not None and self._edge_proc.poll() is None:
+                self._edge_proc.terminate()
+        except Exception:
+            pass
+        try:
+            self.overlay.stop()
+        except Exception:
+            pass
+        os._exit(0)
+
 
 STATE = EngineState()
+
+
+def _cleanup_on_exit(*_args) -> None:
+    try:
+        STATE.router.stop()
+        if is_windows_default_mic_virtual():
+            restore_normal_mic(STATE.saved_normal_mic_id)
+    except Exception:
+        pass
+
+
+atexit.register(_cleanup_on_exit)
+for _sig in (signal.SIGINT, signal.SIGTERM):
+    try:
+        signal.signal(_sig, lambda *_: STATE.quit_application())
+    except Exception:
+        pass
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     STATE.preload_rvc()
     STATE.apply_mode(STATE.mode)
+    STATE.overlay.start()
+    STATE.call_monitor.start()
     yield
-    STATE.router.stop()
+    _cleanup_on_exit()
+    STATE.call_monitor.stop()
+    STATE.overlay.stop()
 
 
 app = FastAPI(title="ddvoicechanger", lifespan=lifespan)
@@ -161,6 +381,8 @@ class ParamsReq(BaseModel):
     gate_db: float | None = None
     block_ms: int | None = None
     monitor_enabled: bool | None = None
+    auto_switch_mic: bool | None = None
+    keep_in_background: bool | None = None
 
 
 class StartReq(BaseModel):
@@ -179,6 +401,7 @@ def index() -> HTMLResponse:
 def get_state() -> dict:
     inputs, outputs = list_audio_devices()
     vc = find_virtual_cable_output()
+    _, def_mic_name = get_windows_default_mic()
     return {
         "running": STATE.router.running,
         "mode": STATE.mode,
@@ -187,12 +410,18 @@ def get_state() -> dict:
         "gate_db": STATE.gate_db,
         "block_ms": STATE.block_ms,
         "monitor_enabled": STATE.monitor_enabled,
+        "auto_switch_mic": STATE.auto_switch_mic,
+        "keep_in_background": STATE.keep_in_background,
         "rvc_status": STATE.rvc_status,
         "rvc_provider": STATE.rvc_provider,
         "rvc_error": STATE.rvc_error,
         "vbcable_installed": vc is not None,
         "default_output_name": get_windows_default_output_name(),
         "default_output_is_virtual": is_windows_default_output_virtual(),
+        "default_mic_name": def_mic_name or STATE.saved_normal_mic_name,
+        "default_mic_is_virtual": is_windows_default_mic_virtual(),
+        "active_call_app": STATE.active_call_app,
+        "call_prompt_pending": STATE.call_prompt_pending,
         "input_idx": STATE.input_idx,
         "output_idx": STATE.output_idx,
         "monitor_idx": STATE.monitor_idx,
@@ -212,6 +441,8 @@ def set_mode(req: ModeReq) -> dict:
         raise HTTPException(status_code=409, detail="Indian Female AI model is still warming up on DirectML...")
     try:
         STATE.apply_mode(req.mode)
+        if STATE.router.running and STATE.active_call_app:
+            STATE.overlay.show_active_pill(STATE.active_call_app, MODE_LABELS.get(STATE.mode, STATE.mode))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "mode": STATE.mode, "pitch": STATE.pitch, "formant": STATE.formant, "gate_db": STATE.gate_db}
@@ -225,6 +456,8 @@ def set_params(req: ParamsReq) -> dict:
         gate_db=req.gate_db,
         block_ms=req.block_ms,
         monitor_enabled=req.monitor_enabled,
+        auto_switch_mic=req.auto_switch_mic,
+        keep_in_background=req.keep_in_background,
     )
     return {"ok": True}
 
@@ -237,23 +470,32 @@ def start_audio(req: StartReq) -> dict:
     STATE.output_idx = req.output_idx
     STATE.monitor_idx = req.monitor_idx
     STATE.monitor_enabled = req.monitor_enabled
-    STATE.apply_mode(STATE.mode)
     try:
-        STATE.router.start(
-            input_device=req.input_idx,
-            output_device=req.output_idx,
-            monitor_device=req.monitor_idx,
-            block_size=480,
-            monitor_enabled=req.monitor_enabled,
-        )
+        STATE.activate_cable_mode(for_call=STATE.active_call_app is not None)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    return {"ok": True, "default_mic_is_virtual": is_windows_default_mic_virtual()}
+
+
+@app.post("/api/stop")
+def stop_audio() -> dict:
+    restored = STATE.deactivate_cable_mode(reason="manual")
+    return {"ok": True, "restored_mic": restored}
+
+
+@app.post("/api/call-switch-cable")
+def call_switch_cable() -> dict:
+    try:
+        STATE.activate_cable_mode(for_call=True)
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True}
 
 
-@app.post("/api/stop")
-def stop_audio() -> dict:
-    STATE.router.stop()
+@app.post("/api/call-keep-normal")
+def call_keep_normal() -> dict:
+    STATE.deactivate_cable_mode(reason="manual")
+    STATE._dismiss_call_prompt()
     return {"ok": True}
 
 
@@ -267,6 +509,16 @@ def fix_speakers() -> dict:
         "restored_to": restored,
         "default_output_name": get_windows_default_output_name(),
         "default_output_is_virtual": is_windows_default_output_virtual(),
+    }
+
+
+@app.post("/api/fix-mic")
+def fix_mic() -> dict:
+    _, restored = restore_normal_mic(STATE.saved_normal_mic_id)
+    return {
+        "ok": True,
+        "restored_to": restored,
+        "default_mic_is_virtual": is_windows_default_mic_virtual(),
     }
 
 
@@ -287,6 +539,12 @@ def refresh_devices() -> dict:
         refresh_portaudio()
     STATE._select_default_devices()
     return get_state()
+
+
+@app.post("/api/quit")
+def quit_app() -> dict:
+    threading.Timer(0.15, STATE.quit_application).start()
+    return {"ok": True}
 
 
 @app.websocket("/ws/telemetry")
@@ -310,10 +568,13 @@ async def ws_telemetry(ws: WebSocket) -> None:
                     "block_ms": STATE.block_ms if STATE.mode == "indian_female" else 10,
                     "rvc_status": STATE.rvc_status,
                     "rvc_provider": STATE.rvc_provider,
+                    "active_call_app": STATE.active_call_app,
+                    "call_prompt_pending": STATE.call_prompt_pending,
+                    "default_mic_is_virtual": STATE.default_mic_is_virtual,
                     "error": r.last_error,
                 }
             )
-            await asyncio.sleep(0.033)  # ~30 FPS telemetry push
+            await asyncio.sleep(0.04)
     except WebSocketDisconnect:
         pass
 
@@ -326,34 +587,10 @@ def _find_free_port(start: int = 8765) -> int:
     return 8765
 
 
-def _launch_app_window(url: str) -> None:
-    time.sleep(0.7)
-    edge_paths = [
-        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-    ]
-    for edge in edge_paths:
-        if os.path.exists(edge):
-            user_data = ROOT_DIR / ".edge_profile"
-            proc = subprocess.Popen(
-                [
-                    edge,
-                    f"--app={url}",
-                    "--window-size=980,760",
-                    f"--user-data-dir={user_data}",
-                    "--no-first-run",
-                ]
-            )
-            proc.wait()
-            os._exit(0)
-    webbrowser.open(url)
-
-
 def main() -> None:
-    port = _find_free_port(8765)
-    url = f"http://127.0.0.1:{port}"
-    threading.Thread(target=_launch_app_window, args=(url,), daemon=True).start()
-    uvicorn.run(app, host="127.0.0.1", port=port, log_level="warning")
+    STATE.port = _find_free_port(8765)
+    threading.Timer(0.7, STATE.open_studio_window).start()
+    uvicorn.run(app, host="127.0.0.1", port=STATE.port, log_level="warning")
 
 
 if __name__ == "__main__":

@@ -1,23 +1,20 @@
 # ddvoicechanger (VoxForge)
 
-Ultra-lightweight real-time voice changer built for **Windows 11**, combining an **instant DSP engine (<20 ms latency)** and an **ONNX Runtime DirectML RVC engine** accelerated on Intel Arc / AMD / NVIDIA GPUs (zero PyTorch runtime required).
+Ultra-lightweight real-time voice changer built for **Windows 11**, combining an **instant TD-WSOLA DSP engine (<20 ms latency)**, an **ONNX Runtime DirectML RVC engine** (Intel Arc / AMD / NVIDIA), and **automatic call-aware mic switching**.
 
 ## Included Voices
 1. **Indian Female (AI RVC · DirectML)** — Neural RVC v2 voice conversion (`ContentVec` + `FCPE` + `indian_female.onnx`) with SOLA crossfading and automatic silence-skipping.
-2. **Deep Bass Male (Instant DSP)** — `<20 ms` phase-locked STFT pitch shifter with cepstral formant warping, warm chest EQ, and limiter.
+2. **Deep Bass Male (Instant DSP)** — `<15 ms` TD-WSOLA baritone depth + chest warmth & limiter.
 3. **Broadcast Studio (Instant DSP)** — `<10 ms` studio radio EQ, presence boost, noise gate, and soft-knee compressor.
 4. **Clean Mic (Bypass + Gate)** — Clean passthrough with background noise gate.
 
-## Quick Start (Pre-configured Local Folder)
-1. Double-click `run_voice_changer.bat` (or run `.venv\Scripts\python.exe -m src.server`).
-2. **First-time Call Routing Setup (VB-Audio Virtual Cable):**
-   - If the amber banner appears at the top of the app, click **Install VB-Cable** (runs `drivers\vbcable\VBCABLE_Setup_x64.exe` as Administrator), click **Install Driver**, and reboot Windows.
-   - In VoxForge, verify **Call Output** is set to `CABLE Input (VB-Audio Virtual Cable)` and click **Start Voice Changer**.
-3. **Select `CABLE Output` as your Microphone in Call Apps:**
-   - **Discord:** User Settings → Voice & Video → Input Device → `CABLE Output`. Disable Krisp Noise Suppression, Echo Cancellation, and Auto Gain Control.
-   - **WhatsApp Desktop:** Settings → Video & Voice → Microphone → `CABLE Output`.
-   - **Telegram Desktop:** Settings → Advanced / Speakers & Microphone → Input Device → `CABLE Output`.
-   - **Phone Calls (Windows Phone Link):** Pair your phone via Bluetooth in Microsoft Phone Link, and set `CABLE Output` as your Windows default Input device in Settings → System → Sound.
+## Smart Call Auto-Switching (How It Works)
+- **Normal Mic by Default:** When `ddvoicechanger` is off, closed, or in standby, Windows Default Microphone stays on your **real Microphone / Earphones** (never `CABLE Output`).
+- **Call Prompt in Background:** When running in the background/tray and a WhatsApp, Discord, Telegram, or Phone Link call starts, a floating prompt asks if you want to **Switch to CABLE**.
+- **Auto-Restore on Hangup / Close:** Clicking **Switch to CABLE** starts voice conversion and switches your live call mic to `CABLE Output`. As soon as you **hang up** or **close/quit** `ddvoicechanger`, Windows immediately restores your **Normal Microphone / Earphones**.
+
+## Quick Setup for Call Apps
+Keep your Microphone & Speakers set to **`Default`** inside **Discord**, **WhatsApp Desktop**, **Telegram Desktop**, and **Microsoft Phone Link** (do not hardcode `CABLE Output`). That way calls automatically use your real mic whenever `ddvoicechanger` is closed, and switch seamlessly when you accept the popup!
 
 ## Fresh Clone Setup
 ```powershell

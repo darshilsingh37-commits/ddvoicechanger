@@ -6,7 +6,13 @@ Write-Host "Creating Python 3.12 virtual environment with uv..."
 uv venv --python 3.12 .venv
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
 
-New-Item -ItemType Directory -Force -Path "models", "drivers\vbcable" | Out-Null
+New-Item -ItemType Directory -Force -Path "models", "drivers\vbcable", "src\bin" | Out-Null
+
+$csc = "C:\Windows\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+if ((Test-Path $csc) -and !(Test-Path "src\bin\AudioSwitch.exe")) {
+    Write-Host "Compiling CoreAudio AudioSwitch helper..."
+    & $csc /nologo /optimize /out:"src\bin\AudioSwitch.exe" "src\audio_switch.cs"
+}
 
 if (!(Test-Path "models\fcpe.onnx")) {
     Write-Host "Downloading FCPE pitch ONNX model..."

@@ -1,6 +1,7 @@
 # Virtual environment & caches
 .venv/
 .edge_profile/
+src/bin/
 __pycache__/
 *.py[cod]
 *.pyo

@@ -34,7 +34,7 @@
       padding: 18px 20px 22px;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 13px;
     }
     /* Header */
     .header {
@@ -63,19 +63,20 @@
       transition: all 0.25s ease;
     }
     .dot.live { background: var(--green); box-shadow: 0 0 10px var(--green); }
-    .header-right { display: flex; align-items: center; gap: 12px; }
+    .header-right { display: flex; align-items: center; gap: 9px; }
     .pill {
       padding: 6px 11px; border-radius: 999px;
       background: rgba(255,255,255,0.05); border: 1px solid var(--border);
       font-size: 12px; color: #cbd5e1; font-variant-numeric: tabular-nums;
     }
+    .pill.mic-cable { border-color: rgba(34,197,94,0.45); color: #86efac; background: rgba(34,197,94,0.12); }
     .btn-power {
       border: none; cursor: pointer;
-      padding: 11px 22px; border-radius: 12px;
-      font-size: 14px; font-weight: 700; color: #fff;
+      padding: 11px 20px; border-radius: 12px;
+      font-size: 13.5px; font-weight: 700; color: #fff;
       background: linear-gradient(135deg, #16a34a, #22c55e);
       box-shadow: 0 6px 20px rgba(34, 197, 94, 0.28);
-      transition: transform 0.12s ease, filter 0.15s ease, box-shadow 0.2s ease;
+      transition: transform 0.12s ease, filter 0.15s ease;
     }
     .btn-power:hover { filter: brightness(1.08); transform: translateY(-1px); }
     .btn-power:active { transform: scale(0.98); }
@@ -83,6 +84,13 @@
       background: linear-gradient(135deg, #dc2626, #ef4444);
       box-shadow: 0 6px 20px rgba(239, 68, 68, 0.32);
     }
+    .btn-quit {
+      border: 1px solid rgba(255,255,255,0.12); cursor: pointer;
+      padding: 10px 12px; border-radius: 11px;
+      background: rgba(255,255,255,0.05); color: #cbd5e1;
+      font-size: 12.5px; font-weight: 600;
+    }
+    .btn-quit:hover { background: rgba(239, 68, 68, 0.18); border-color: rgba(239, 68, 68, 0.45); color: #fecaca; }
     /* Alert banners */
     .alert {
       display: none;
@@ -97,7 +105,13 @@
       border-color: rgba(239, 68, 68, 0.45);
       color: #fecaca;
     }
+    .alert.call {
+      background: rgba(59, 130, 246, 0.14);
+      border-color: rgba(59, 130, 246, 0.5);
+      color: #dbeafe;
+    }
     .alert.show { display: flex; }
+    .alert-actions { display: flex; gap: 8px; }
     .btn-sm {
       border: none; cursor: pointer; border-radius: 9px;
       padding: 8px 14px; font-size: 12px; font-weight: 600;
@@ -107,6 +121,8 @@
     .btn-sm:hover { background: rgba(255,255,255,0.2); }
     .btn-sm.amber { background: #d97706; }
     .btn-sm.amber:hover { background: #b45309; }
+    .btn-sm.green { background: #16a34a; }
+    .btn-sm.green:hover { background: #15803d; }
     /* Tabs */
     .tabs { display: flex; gap: 6px; }
     .tab-btn {
@@ -118,7 +134,7 @@
     .tab-btn.active {
       background: var(--surface-2); color: var(--text); border-color: rgba(59,130,246,0.45);
     }
-    .tab-panel { display: none; flex-direction: column; gap: 14px; }
+    .tab-panel { display: none; flex-direction: column; gap: 13px; }
     .tab-panel.active { display: flex; }
     /* Voice Cards */
     .voices-grid {
@@ -157,8 +173,8 @@
     .card {
       background: rgba(17, 24, 39, 0.85);
       border: 1px solid var(--border);
-      border-radius: 14px; padding: 16px;
-      display: flex; flex-direction: column; gap: 13px;
+      border-radius: 14px; padding: 15px 16px;
+      display: flex; flex-direction: column; gap: 12px;
     }
     .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
     /* Sliders */
@@ -184,7 +200,7 @@
     .chunk-pill.active { background: var(--purple); color: #fff; border-color: transparent; }
     /* Visualizer */
     canvas#viz {
-      width: 100%; height: 76px; border-radius: 10px;
+      width: 100%; height: 74px; border-radius: 10px;
       background: rgba(9, 13, 22, 0.85); border: 1px solid rgba(255,255,255,0.05);
     }
     .vu-group { display: flex; flex-direction: column; gap: 8px; }
@@ -202,9 +218,10 @@
       border: 1px solid var(--border); font-size: 12.5px; outline: none;
     }
     select:focus { border-color: var(--accent); }
-    .routing-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
-    .switch-lbl { display: flex; align-items: center; gap: 9px; font-size: 13px; cursor: pointer; }
-    .switch-lbl input { accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer; }
+    .routing-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    .switch-row { display: flex; gap: 18px; flex-wrap: wrap; }
+    .switch-lbl { display: flex; align-items: center; gap: 8px; font-size: 12.5px; cursor: pointer; color: #cbd5e1; }
+    .switch-lbl input { accent-color: var(--accent); width: 15px; height: 15px; cursor: pointer; }
     /* Setup Guide */
     .guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
     .guide-card {
@@ -227,35 +244,47 @@
           <h1>ddvoicechanger</h1>
           <div class="status-row">
             <span id="statusDot" class="dot"></span>
-            <span id="statusText">Stopped · Ready</span>
+            <span id="statusText">Standby · Normal Mic</span>
             <span>·</span>
             <span id="aiBadge">AI: Warming up...</span>
           </div>
         </div>
       </div>
       <div class="header-right">
+        <div id="micModePill" class="pill">System Mic: Normal</div>
         <div id="latencyPill" class="pill">Latency: -- ms</div>
         <button id="powerBtn" class="btn-power">▶ Start Voice Changer</button>
+        <button id="quitBtn" class="btn-quit" title="Quit app completely & restore normal mic">Quit</button>
       </div>
     </header>
 
+    <div id="callBanner" class="alert call">
+      <div>
+        <strong id="callAppLbl">WhatsApp</strong> call is active on Normal Mic. Switch this call to <code>ddvoicechanger (CABLE)</code>?
+      </div>
+      <div class="alert-actions">
+        <button id="callSwitchBtn" class="btn-sm green">Switch to CABLE</button>
+        <button id="callKeepBtn" class="btn-sm">Keep Normal Mic</button>
+      </div>
+    </div>
+
     <div id="speakerAlert" class="alert danger">
       <div>
-        <strong>Speaker Fix Needed:</strong> Windows Default Playback is currently set to <code id="defOutName">CABLE Input</code>, so you won't hear people on calls!
+        <strong>Speaker Fix Needed:</strong> Windows Default Playback is set to <code id="defOutName">CABLE Input</code>, so you won't hear people on calls!
       </div>
       <button id="fixSpeakersBtn" class="btn-sm amber">Fix Speaker Output Now</button>
     </div>
 
     <div id="vbcableAlert" class="alert">
       <div>
-        <strong>Virtual Mic Missing:</strong> Install VB-Audio Virtual Cable once so Discord / WhatsApp / Telegram can select <code>CABLE Output</code>.
+        <strong>Virtual Mic Missing:</strong> Install VB-Audio Virtual Cable once so calls can switch to <code>CABLE Output</code>.
       </div>
       <button id="installVcBtn" class="btn-sm amber">Install VB-Cable</button>
     </div>
 
     <div class="tabs">
       <button class="tab-btn active" data-tab="studio">Voice Studio</button>
-      <button class="tab-btn" data-tab="guide">Call Setup (Discord · WhatsApp · Telegram · Phone)</button>
+      <button class="tab-btn" data-tab="guide">Auto-Switch Setup (Discord · WhatsApp · Telegram · Phone)</button>
     </div>
 
     <section id="tab-studio" class="tab-panel active">
@@ -314,7 +343,7 @@
 
         <div class="card">
           <div class="card-title">Live Audio Monitor</div>
-          <canvas id="viz" width="400" height="76"></canvas>
+          <canvas id="viz" width="400" height="74"></canvas>
           <div class="vu-group">
             <div class="vu-row">
               <span>Mic In</span>
@@ -331,7 +360,7 @@
       </div>
 
       <div class="card">
-        <div class="card-title">Audio Device Routing (Feedback-Loop Protected)</div>
+        <div class="card-title">Audio Device Routing &amp; Call Automation</div>
         <div class="routing-grid">
           <div class="field">
             <label for="inSelect">Input Microphone (Your Real Mic)</label>
@@ -347,10 +376,20 @@
           </div>
         </div>
         <div class="routing-footer">
-          <label class="switch-lbl">
-            <input id="monitorCheck" type="checkbox" />
-            <span>Hear Myself (Use headphones so mic doesn't pick up speakers)</span>
-          </label>
+          <div class="switch-row">
+            <label class="switch-lbl">
+              <input id="autoSwitchCheck" type="checkbox" checked />
+              <span>Auto-switch System Mic (CABLE on call, Normal Mic on hangup)</span>
+            </label>
+            <label class="switch-lbl">
+              <input id="bgCheck" type="checkbox" checked />
+              <span>Stay in Tray on close (asks to switch on calls)</span>
+            </label>
+            <label class="switch-lbl">
+              <input id="monitorCheck" type="checkbox" />
+              <span>Hear Myself (Headphones)</span>
+            </label>
+          </div>
           <button id="refreshBtn" class="btn-sm">↻ Refresh Devices</button>
         </div>
       </div>
@@ -359,25 +398,24 @@
     <section id="tab-guide" class="tab-panel">
       <div class="guide-grid">
         <div class="guide-card">
+          <h3>Important: Set Apps to "Default" Mic!</h3>
+          So your mic works automatically when <b>ddvoicechanger</b> is closed (and switches automatically during calls), keep Input set to <code>Default</code> (System Default) inside Discord, WhatsApp, and Telegram — <b>NOT</b> hardcoded to CABLE Output.<br/>
+          When you close or hang up, ddvoicechanger immediately puts Windows Default Mic back on your real Microphone / Earphones!
+        </div>
+        <div class="guide-card">
           <h3>1. Discord</h3>
-          User Settings → <b>Voice &amp; Video</b> → Input Device: <code>CABLE Output (VB-Audio Virtual Cable)</code>.<br/>
-          Output Device: your <code>Speakers / Headphones</code> (never CABLE Input).<br/>
-          Turn <b>OFF</b> Krisp Noise Suppression, Echo Cancellation, and Auto Gain Control.
+          User Settings → <b>Voice &amp; Video</b> → Input Device: <code>Default</code>, Output Device: <code>Default</code> (or your Headphones).<br/>
+          Turn <b>OFF</b> Krisp Noise Suppression, Echo Cancellation, and Auto Gain Control for cleanest AI/DSP voice.
         </div>
         <div class="guide-card">
-          <h3>2. WhatsApp Desktop</h3>
-          Settings → <b>Video &amp; Voice</b> → Microphone: <code>CABLE Output (VB-Audio Virtual Cable)</code>.<br/>
-          Speakers: your <code>Speakers / Headphones</code>.
+          <h3>2. WhatsApp &amp; Telegram Desktop</h3>
+          Keep Microphone &amp; Speakers on <code>Default</code> (Communications Device).<br/>
+          When a call starts, a popup in the bottom-right asks if you want to switch to CABLE; on hangup it reverts back automatically!
         </div>
         <div class="guide-card">
-          <h3>3. Telegram Desktop</h3>
-          Settings → <b>Advanced</b> → Call Settings (or Speakers &amp; Microphone) → Microphone: <code>CABLE Output</code>.<br/>
-          Speakers: your <code>Speakers / Headphones</code>.
-        </div>
-        <div class="guide-card">
-          <h3>4. Phone Calls (Windows Phone Link)</h3>
+          <h3>3. Phone Calls (Windows Phone Link)</h3>
           Connect your phone via Bluetooth in <b>Microsoft Phone Link</b>.<br/>
-          In Windows Sound Settings, keep Output as your <code>Speakers / Headphones</code>, and set Input to <code>CABLE Output</code> while calling.
+          Windows automatically routes the call through your Default Mic — so call prompt switching and auto-restore on hangup work automatically!
         </div>
       </div>
     </section>
@@ -391,7 +429,6 @@
     let spectrumTarget = new Array(24).fill(0);
     let spectrumSmooth = new Array(24).fill(0);
 
-    // Tabs
     $$(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         $$(".tab-btn").forEach((b) => b.classList.remove("active"));
@@ -415,8 +452,9 @@
       $("#speakerAlert").classList.toggle("show", !!s.default_output_is_virtual);
       $("#defOutName").textContent = s.default_output_name || "CABLE Input";
       $("#vbcableAlert").classList.toggle("show", !s.vbcable_installed);
+      updateCallUI(s.active_call_app, s.call_prompt_pending, s.default_mic_is_virtual);
 
-      updateRunningUI(s.running);
+      updateRunningUI(s.running, s.active_call_app);
       updateModeUI(s.mode, s.pitch, s.formant, s.gate_db, s.block_ms);
       updateAiBadge(s.rvc_status, s.rvc_provider);
 
@@ -430,16 +468,28 @@
       if (s.output_idx != null) outSel.value = String(s.output_idx);
       if (s.monitor_idx != null) monSel.value = String(s.monitor_idx);
       $("#monitorCheck").checked = !!s.monitor_enabled;
+      $("#autoSwitchCheck").checked = !!s.auto_switch_mic;
+      $("#bgCheck").checked = !!s.keep_in_background;
     }
 
-    function updateRunningUI(running) {
+    function updateCallUI(appName, promptPending, micIsVirtual) {
+      $("#callBanner").classList.toggle("show", !!promptPending && !!appName);
+      if (appName) $("#callAppLbl").textContent = appName;
+      const pill = $("#micModePill");
+      pill.textContent = micIsVirtual ? "System Mic: CABLE" : "System Mic: Normal";
+      pill.classList.toggle("mic-cable", !!micIsVirtual);
+    }
+
+    function updateRunningUI(running, appName) {
       const btn = $("#powerBtn");
       const dot = $("#statusDot");
       const txt = $("#statusText");
       btn.classList.toggle("running", running);
-      btn.textContent = running ? "■ Stop Voice Changer" : "▶ Start Voice Changer";
+      btn.textContent = running ? "■ Stop & Restore Mic" : "▶ Start Voice Changer";
       dot.classList.toggle("live", running);
-      txt.textContent = running ? "Live · Transforming Voice" : "Stopped · Ready";
+      txt.textContent = running
+        ? (appName ? `Live on ${appName} · CABLE Active` : "Live · Transforming Voice")
+        : "Standby · Normal Mic";
     }
 
     function updateModeUI(mode, pitch, formant, gateDb, blockMs) {
@@ -468,7 +518,6 @@
       }
     }
 
-    // Voice selection
     $$(".voice-card").forEach((card) => {
       card.addEventListener("click", async () => {
         try {
@@ -480,7 +529,6 @@
       });
     });
 
-    // Debounced slider updates for buttery UI
     let paramTimer = null;
     function pushParams(payload) {
       clearTimeout(paramTimer);
@@ -509,30 +557,37 @@
         pushParams({ block_ms: Number(p.dataset.ms) });
       });
     });
-    $("#monitorCheck").addEventListener("change", (e) => {
-      pushParams({ monitor_enabled: e.target.checked });
-    });
+    $("#monitorCheck").addEventListener("change", (e) => pushParams({ monitor_enabled: e.target.checked }));
+    $("#autoSwitchCheck").addEventListener("change", (e) => pushParams({ auto_switch_mic: e.target.checked }));
+    $("#bgCheck").addEventListener("change", (e) => pushParams({ keep_in_background: e.target.checked }));
 
-    // Power toggle
     $("#powerBtn").addEventListener("click", async () => {
       try {
         if (state?.running) {
           await api("/api/stop", "POST");
           state.running = false;
-          updateRunningUI(false);
+          updateRunningUI(false, state.active_call_app);
         } else {
-          await api("/api/start", "POST", {
+          const res = await api("/api/start", "POST", {
             input_idx: Number($("#inSelect").value),
             output_idx: Number($("#outSelect").value),
             monitor_idx: Number($("#monSelect").value),
             monitor_enabled: $("#monitorCheck").checked,
           });
           state.running = true;
-          updateRunningUI(true);
+          updateRunningUI(true, state.active_call_app);
+          updateCallUI(state.active_call_app, false, res.default_mic_is_virtual);
         }
       } catch (err) {
         alert(err.message);
       }
+    });
+
+    $("#callSwitchBtn").addEventListener("click", () => api("/api/call-switch-cable", "POST").catch((e) => alert(e.message)));
+    $("#callKeepBtn").addEventListener("click", () => api("/api/call-keep-normal", "POST"));
+    $("#quitBtn").addEventListener("click", async () => {
+      await api("/api/quit", "POST").catch(() => {});
+      window.close();
     });
 
     $("#fixSpeakersBtn").addEventListener("click", async () => {
@@ -559,7 +614,6 @@
       renderState(s);
     });
 
-    // 60 FPS Canvas visualizer
     const canvas = $("#viz");
     const ctx = canvas.getContext("2d");
     function drawViz() {
@@ -586,15 +640,16 @@
     }
     requestAnimationFrame(drawViz);
 
-    // WebSocket telemetry
     function connectWS() {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
       const ws = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
       ws.onmessage = (ev) => {
         const d = JSON.parse(ev.data);
-        if (state && state.running !== d.running) {
+        if (state) {
           state.running = d.running;
-          updateRunningUI(d.running);
+          state.active_call_app = d.active_call_app;
+          updateRunningUI(d.running, d.active_call_app);
+          updateCallUI(d.active_call_app, d.call_prompt_pending, d.default_mic_is_virtual);
         }
         updateAiBadge(d.rvc_status, d.rvc_provider);
         const inPct = Math.max(0, Math.min(100, ((d.in_db + 60) / 60) * 100));

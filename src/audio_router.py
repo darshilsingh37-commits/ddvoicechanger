@@ -8,6 +8,7 @@ live level/spectrum telemetry for the UI.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from pathlib import Path
 import queue
 import subprocess
 import threading
@@ -19,115 +20,25 @@ import sounddevice as sd
 
 
 SAMPLE_RATE = 48000
+AUDIO_SWITCH_EXE = Path(__file__).resolve().parent / "bin" / "AudioSwitch.exe"
 
-_RESTORE_SPEAKER_PS = r"""
-$cs = @'
-using System;
-using System.Runtime.InteropServices;
 
-public class AudioHelper {
-    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")]
-    private class MMDeviceEnumerator {}
-
-    [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDeviceEnumerator {
-        int EnumAudioEndpoints(int dataFlow, int dwStateMask, out IMMDeviceCollection ppDevices);
-        int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice ppEndpoint);
-    }
-
-    [Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDeviceCollection {
-        int GetCount(out uint pcDevices);
-        int Item(uint nDevice, out IMMDevice ppDevice);
-    }
-
-    [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IMMDevice {
-        int Activate(ref Guid iid, int dwClsCtx, IntPtr pActivationParams, [MarshalAs(UnmanagedType.IUnknown)] out object ppInterface);
-        int OpenPropertyStore(int stgmAccess, out IPropertyStore ppProperties);
-        int GetId([MarshalAs(UnmanagedType.LPWStr)] out string ppstrId);
-    }
-
-    [Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IPropertyStore {
-        int GetCount(out uint cProps);
-        int GetAt(uint iProp, out PropertyKey pkey);
-        int GetValue(ref PropertyKey key, out PropVariant pv);
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    private struct PropertyKey { public Guid fmtid; public uint pid; }
-
-    [StructLayout(LayoutKind.Explicit)]
-    private struct PropVariant {
-        [FieldOffset(0)] public ushort vt;
-        [FieldOffset(8)] public IntPtr pwszVal;
-    }
-
-    [ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")]
-    private class PolicyConfigClient {}
-
-    [Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    private interface IPolicyConfig {
-        int GetMixFormat(string pszDeviceName, IntPtr ppFormat);
-        int GetDeviceFormat(string pszDeviceName, int bDefault, IntPtr ppFormat);
-        int ResetDeviceFormat(string pszDeviceName);
-        int SetDeviceFormat(string pszDeviceName, IntPtr pEndpointFormat, IntPtr mixFormat);
-        int GetProcessingPeriod(string pszDeviceName, int bDefault, IntPtr pmftDefaultPeriod, IntPtr pmftMinimumPeriod);
-        int SetProcessingPeriod(string pszDeviceName, IntPtr pmftPeriod);
-        int GetShareMode(string pszDeviceName, IntPtr pMode);
-        int SetShareMode(string pszDeviceName, IntPtr mode);
-        int GetPropertyValue(string pszDeviceName, int bFxStore, IntPtr key, IntPtr pv);
-        int SetPropertyValue(string pszDeviceName, int bFxStore, IntPtr key, IntPtr pv);
-        int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string pszDeviceName, int role);
-        int SetEndpointVisibility(string pszDeviceName, int bVisible);
-    }
-
-    private static string GetName(IMMDevice dev) {
-        IPropertyStore store;
-        dev.OpenPropertyStore(0, out store);
-        var key = new PropertyKey { fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"), pid = 14 };
-        PropVariant pv;
-        store.GetValue(ref key, out pv);
-        return pv.pwszVal != IntPtr.Zero ? Marshal.PtrToStringUni(pv.pwszVal) : "";
-    }
-
-    public static string RestoreRealSpeaker() {
-        var enumObj = (IMMDeviceEnumerator)(new MMDeviceEnumerator());
-        IMMDeviceCollection col;
-        enumObj.EnumAudioEndpoints(0, 1, out col);
-        uint count;
-        col.GetCount(out count);
-        string chosenId = null;
-        string chosenName = null;
-        for (uint i = 0; i < count; i++) {
-            IMMDevice dev;
-            col.Item(i, out dev);
-            string id;
-            dev.GetId(out id);
-            string name = GetName(dev);
-            string u = name.ToUpperInvariant();
-            if (!u.Contains("CABLE") && !u.Contains("VB-AUDIO") && !u.Contains("VOICEMEETER")) {
-                if (chosenId == null || u.Contains("HEADPHONE") || u.Contains("SPEAKER") || u.Contains("REALTEK")) {
-                    chosenId = id;
-                    chosenName = name;
-                    if (u.Contains("HEADPHONE")) break;
-                }
-            }
-        }
-        if (chosenId != null) {
-            var pc = (IPolicyConfig)(new PolicyConfigClient());
-            pc.SetDefaultEndpoint(chosenId, 0);
-            pc.SetDefaultEndpoint(chosenId, 1);
-            pc.SetDefaultEndpoint(chosenId, 2);
-        }
-        return chosenName ?? "";
-    }
-}
-'@
-Add-Type -TypeDefinition $cs
-[AudioHelper]::RestoreRealSpeaker()
-"""
+def _run_audio_switch(*args: str) -> tuple[str, str]:
+    """Run compiled CoreAudio helper (<30ms) and return (device_id, device_name)."""
+    if not AUDIO_SWITCH_EXE.exists():
+        return "", ""
+    res = subprocess.run(
+        [str(AUDIO_SWITCH_EXE), *args],
+        capture_output=True,
+        text=True,
+        timeout=5,
+        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    line = res.stdout.strip().splitlines()[-1] if res.stdout.strip() else ""
+    if "|" in line:
+        dev_id, dev_name = line.split("|", 1)
+        return dev_id.strip(), dev_name.strip()
+    return "", line
 
 
 @dataclass
@@ -200,6 +111,9 @@ def find_virtual_cable_output() -> AudioDeviceInfo | None:
 
 def get_windows_default_output_name() -> str:
     """Return the name of the current Windows default playback device."""
+    _, name = _run_audio_switch("get-default-speaker")
+    if name:
+        return name
     try:
         _, out_idx = sd.default.device
         if out_idx is not None and out_idx >= 0:
@@ -207,6 +121,28 @@ def get_windows_default_output_name() -> str:
     except Exception:
         pass
     return ""
+
+
+def get_windows_default_mic() -> tuple[str, str]:
+    """Return (endpoint_id, friendly_name) of current Windows default communications mic."""
+    return _run_audio_switch("get-default-mic")
+
+
+def is_windows_default_mic_virtual() -> bool:
+    _, name = get_windows_default_mic()
+    return _is_virtual_name(name)
+
+
+def set_cable_as_default_mic() -> tuple[str, str]:
+    """Switch Windows default recording & communications mic to CABLE Output."""
+    return _run_audio_switch("set-cable-mic")
+
+
+def restore_normal_mic(preferred_id: str | None = None) -> tuple[str, str]:
+    """Restore Windows default recording & communications mic to real mic/earphone."""
+    if preferred_id:
+        return _run_audio_switch("restore-mic", preferred_id)
+    return _run_audio_switch("restore-mic")
 
 
 def refresh_portaudio() -> None:
@@ -225,14 +161,8 @@ def is_windows_default_output_virtual() -> bool:
 
 def restore_windows_speaker_default() -> str:
     """Restore Windows default playback endpoint to real speakers/headphones."""
-    res = subprocess.run(
-        ["powershell", "-NoProfile", "-Command", _RESTORE_SPEAKER_PS],
-        capture_output=True,
-        text=True,
-        timeout=15,
-        creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-    )
-    return res.stdout.strip()
+    _, name = _run_audio_switch("restore-speaker")
+    return name
 
 
 class AudioRouter:
