@@ -313,7 +313,10 @@
 
       <div class="mid-grid">
         <div class="card">
-          <div class="card-title">Voice Tuning</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;">
+            <div class="card-title">Voice Tuning</div>
+            <button id="resetBtn" class="btn-sm" style="padding:5px 10px;font-size:11.5px;" title="Reset all tuning sliders and options to optimal defaults">↺ Reset to Defaults</button>
+          </div>
           <div class="slider-row">
             <span>Pitch Shift</span>
             <input id="pitchSlider" type="range" min="-12" max="16" step="0.5" value="-3.4" />
@@ -618,6 +621,18 @@
     $("#refreshBtn").addEventListener("click", async () => {
       const s = await api("/api/refresh-devices", "POST");
       renderState(s);
+    });
+
+    $("#resetBtn").addEventListener("click", async () => {
+      const btn = $("#resetBtn");
+      try {
+        const s = await api("/api/reset-defaults", "POST");
+        renderState(s);
+        btn.textContent = "✓ Reset!";
+        setTimeout(() => { btn.textContent = "↺ Reset to Defaults"; }, 1200);
+      } catch (err) {
+        alert(err.message);
+      }
     });
 
     const canvas = $("#viz");

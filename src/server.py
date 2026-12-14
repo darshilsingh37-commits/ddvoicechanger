@@ -221,6 +221,17 @@ class EngineState:
             custom.gate_threshold_db = self.gate_db
             self.dsp.set_preset(custom)
 
+    def reset_defaults(self) -> None:
+        """Restore optimal factory tuning for the active voice and automation flags."""
+        self.block_ms = 160
+        self.auto_switch_mic = True
+        self.keep_in_background = True
+        self.monitor_enabled = False
+        self.router.monitor_enabled = False
+        if self.rvc is not None:
+            self.rvc.update_config(pitch_shift=12.0, block_ms=160, gate_db=-45.0)
+        self.apply_mode(self.mode)
+
     # ---------------------------------------------- Call & Mic Auto-Switch --
     def activate_cable_mode(self, mode_override: str | None = None, for_call: bool = False) -> None:
         with self._state_lock:
@@ -491,6 +502,12 @@ def set_params(req: ParamsReq) -> dict:
         keep_in_background=req.keep_in_background,
     )
     return {"ok": True}
+
+
+@app.post("/api/reset-defaults")
+def reset_defaults_endpoint() -> dict:
+    STATE.reset_defaults()
+    return get_state()
 
 
 @app.post("/api/start")
