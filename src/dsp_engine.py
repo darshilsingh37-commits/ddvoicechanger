@@ -132,6 +132,7 @@ class DSPEngine:
         self._read_pos = float(self.search_rad)
         self._wsola_tail = np.zeros(self.overlap, dtype=np.float32)
         self._stretched_fifo = np.zeros(self.win_len, dtype=np.float32)
+        self._pos_frac = 0.0
         self._out_fifo = np.zeros(0, dtype=np.float32)
         self._prev_tail_sample = 0.0
 
@@ -170,6 +171,7 @@ class DSPEngine:
         self._read_pos = float(self.search_rad)
         self._wsola_tail.fill(0.0)
         self._stretched_fifo = np.zeros(self.win_len, dtype=np.float32)
+        self._pos_frac = 0.0
         self._out_fifo = np.zeros(0, dtype=np.float32)
         self._prev_tail_sample = 0.0
         self._hp_zi.fill(0.0)
@@ -218,15 +220,16 @@ class DSPEngine:
         if out_blocks:
             self._stretched_fifo = np.concatenate([self._stretched_fifo, *out_blocks])
 
-        # Resample stretched audio back to original rate (step = pitch_ratio in stretched_fifo)
-        # Wait: need at least ceil(n * pitch_ratio) + 2 samples in _stretched_fifo
-        need_stretched = int(np.ceil(n * pitch_ratio)) + 2
+        # Resample stretched audio back to original rate with fractional phase continuity
+        need_stretched = int(np.ceil(self._pos_frac + n * pitch_ratio)) + 2
         if len(self._stretched_fifo) >= need_stretched:
-            idx = np.arange(n, dtype=np.float64) * pitch_ratio
+            idx = self._pos_frac + np.arange(n, dtype=np.float64) * pitch_ratio
             i0 = np.floor(idx).astype(np.int64)
             frac = (idx - i0).astype(np.float32)
             y = self._stretched_fifo[i0] * (1.0 - frac) + self._stretched_fifo[i0 + 1] * frac
-            consumed = int(np.floor(n * pitch_ratio))
+            end_pos = self._pos_frac + n * pitch_ratio
+            consumed = int(np.floor(end_pos))
+            self._pos_frac = end_pos - consumed
             self._stretched_fifo = self._stretched_fifo[consumed:]
             return y.astype(np.float32)
 

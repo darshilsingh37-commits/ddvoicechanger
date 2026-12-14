@@ -35,7 +35,7 @@ F0_MEL_MAX = 1127.0 * np.log(1.0 + 1100.0 / 700.0)
 class RVCConfig:
     pitch_shift: float = 10.0      # Semitones (+8 to +11 for natural male->female, 0 for female->female)
     block_ms: int = 160            # Processing chunk size in ms (120-240 ms)
-    context_ms: int = 480          # Past audio context in ms
+    context_ms: int = 800          # Past audio context in ms for ContentVec self-attention
     crossfade_ms: int = 18         # SOLA crossfade duration in ms
     sola_search_ms: int = 14       # SOLA phase alignment search window in ms
     gate_db: float = -45.0         # Silence skip gate (saves GPU when not speaking)
@@ -284,18 +284,13 @@ class RVCOnnxEngine:
                 rms = float(np.sqrt(np.mean(new_block_48k * new_block_48k) + 1e-12))
                 rms_db = 20.0 * float(np.log10(rms + 1e-9))
 
-                # Gentle AGC toward -20 dBFS (0.10 RMS) when speaking
                 if rms_db >= self.cfg.gate_db:
-                    target_gain = float(np.clip(0.11 / max(rms, 1e-4), 0.7, 3.2))
-                    self._agc_gain = 0.7 * self._agc_gain + 0.3 * target_gain
-                    scaled_block = np.clip(new_block_48k * self._agc_gain, -0.95, 0.95)
                     self._silence_blocks = 0
                 else:
-                    scaled_block = new_block_48k * self._agc_gain
                     self._silence_blocks += 1
 
                 self._ring_48k[: -self.block_48k] = self._ring_48k[self.block_48k :]
-                self._ring_48k[-self.block_48k :] = scaled_block
+                self._ring_48k[-self.block_48k :] = new_block_48k
 
                 if self._silence_blocks > 2:
                     silence_blk = np.zeros(self.block_48k, dtype=np.float32)

@@ -12,6 +12,7 @@ if str(ROOT) not in sys.path:
 from src.audio_router import list_audio_devices
 from src.dsp_engine import DSP_PRESETS, DSPEngine
 from src.rvc_engine import RVCOnnxEngine
+from src.world_engine import WorldFemaleEngine
 
 
 def test_dsp_presets() -> None:
@@ -32,6 +33,30 @@ def test_dsp_presets() -> None:
         assert np.max(np.abs(out)) <= 1.0, f"{key}: clipped output"
         assert dt < 0.35, f"{key}: too slow ({dt:.3f}s for 1.0s audio)"
         print(f"[PASS] DSP '{key}': 1.0s audio in {dt*1000:.1f} ms (RTF={dt:.3f}), peak={np.max(np.abs(out)):.3f}")
+
+
+def test_world_female() -> None:
+    sr = 48000
+    t = np.arange(sr * 2, dtype=np.float32) / sr
+    sig = sum((0.25 / k) * np.sin(2 * np.pi * 135.0 * k * t) for k in range(1, 10)).astype(np.float32)
+
+    eng = WorldFemaleEngine()
+    infer_times = []
+    chunks = []
+    for i in range(0, len(sig), 480):
+        y = eng.process(sig[i : i + 480])
+        assert len(y) == 480
+        chunks.append(y)
+        if eng.last_infer_ms > 0:
+            infer_times.append(eng.last_infer_ms)
+
+    out = np.concatenate(chunks)
+    assert len(out) == len(sig)
+    assert np.all(np.isfinite(out))
+    assert np.max(np.abs(out)) > 0.05
+    avg_ms = sum(infer_times) / len(infer_times)
+    assert avg_ms < 100.0, f"WORLD Female slower than real-time: {avg_ms:.1f} ms"
+    print(f"[PASS] WORLD 'indian_female': avg infer {avg_ms:.1f} ms / 100 ms (RTF={avg_ms/100.0:.3f})")
 
 
 def test_rvc_indian_female() -> None:
@@ -68,5 +93,6 @@ def test_audio_devices() -> None:
 if __name__ == "__main__":
     test_audio_devices()
     test_dsp_presets()
+    test_world_female()
     test_rvc_indian_female()
     print("ALL TESTS PASSED")
