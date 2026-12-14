@@ -79,6 +79,9 @@ class EngineState:
         self.input_idx: int | None = None
         self.output_idx: int | None = None
         self.monitor_idx: int | None = None
+        self.input_name: str | None = None
+        self.output_name: str | None = None
+        self.monitor_name: str | None = None
 
         # Call-aware switching state
         self.saved_normal_mic_id: str | None = None
@@ -123,15 +126,26 @@ class EngineState:
 
     def _select_default_devices(self) -> None:
         inputs, outputs = list_audio_devices()
-        if inputs and (self.input_idx is None or all(d.index != self.input_idx for d in inputs)):
-            self.input_idx = inputs[0].index
+        if inputs:
+            matched = next((d for d in inputs if self.input_name and d.name == self.input_name), None)
+            if matched is None:
+                matched = next((d for d in inputs if d.index == self.input_idx), None) or inputs[0]
+            self.input_idx = matched.index
+            self.input_name = matched.name
         vc = find_virtual_cable_output()
         if outputs:
-            if self.output_idx is None or all(d.index != self.output_idx for d in outputs):
-                self.output_idx = vc.index if vc else outputs[0].index
+            matched_out = next((d for d in outputs if self.output_name and d.name == self.output_name), None)
+            if matched_out is None:
+                matched_out = vc or next((d for d in outputs if d.index == self.output_idx), None) or outputs[0]
+            self.output_idx = matched_out.index
+            self.output_name = matched_out.name
+
             non_vc = [d for d in outputs if not d.is_virtual_cable]
-            if self.monitor_idx is None or all(d.index != self.monitor_idx for d in outputs):
-                self.monitor_idx = non_vc[0].index if non_vc else outputs[0].index
+            matched_mon = next((d for d in outputs if self.monitor_name and d.name == self.monitor_name), None)
+            if matched_mon is None:
+                matched_mon = next((d for d in outputs if d.index == self.monitor_idx), None) or (non_vc[0] if non_vc else outputs[0])
+            self.monitor_idx = matched_mon.index
+            self.monitor_name = matched_mon.name
 
     def preload_rvc(self) -> None:
         def _run() -> None:
@@ -228,6 +242,9 @@ class EngineState:
                 monitor_device=self.monitor_idx,
                 block_size=480,
                 monitor_enabled=self.monitor_enabled,
+                input_name=self.input_name,
+                output_name=self.output_name,
+                monitor_name=self.monitor_name,
             )
             if self.auto_switch_mic or for_call:
                 set_cable_as_default_mic()
@@ -394,9 +411,12 @@ class ParamsReq(BaseModel):
 
 
 class StartReq(BaseModel):
-    input_idx: int
-    output_idx: int
+    input_idx: int | None = None
+    output_idx: int | None = None
     monitor_idx: int | None = None
+    input_name: str | None = None
+    output_name: str | None = None
+    monitor_name: str | None = None
     monitor_enabled: bool = False
 
 
@@ -433,6 +453,9 @@ def get_state() -> dict:
         "input_idx": STATE.input_idx,
         "output_idx": STATE.output_idx,
         "monitor_idx": STATE.monitor_idx,
+        "input_name": STATE.input_name,
+        "output_name": STATE.output_name,
+        "monitor_name": STATE.monitor_name,
         "inputs": [{"index": d.index, "name": d.name, "hostapi": d.hostapi} for d in inputs],
         "outputs": [
             {"index": d.index, "name": d.name, "hostapi": d.hostapi, "is_vc": d.is_virtual_cable}
@@ -474,9 +497,18 @@ def set_params(req: ParamsReq) -> dict:
 def start_audio(req: StartReq) -> dict:
     if STATE.mode == "indian_female" and STATE.rvc is None:
         raise HTTPException(status_code=409, detail="AI model still warming up. Wait 2 seconds and try again.")
-    STATE.input_idx = req.input_idx
-    STATE.output_idx = req.output_idx
-    STATE.monitor_idx = req.monitor_idx
+    if req.input_idx is not None:
+        STATE.input_idx = req.input_idx
+    if req.output_idx is not None:
+        STATE.output_idx = req.output_idx
+    if req.monitor_idx is not None:
+        STATE.monitor_idx = req.monitor_idx
+    if req.input_name:
+        STATE.input_name = req.input_name
+    if req.output_name:
+        STATE.output_name = req.output_name
+    if req.monitor_name:
+        STATE.monitor_name = req.monitor_name
     STATE.monitor_enabled = req.monitor_enabled
     try:
         STATE.activate_cable_mode(for_call=STATE.active_call_app is not None)

@@ -568,10 +568,16 @@
           state.running = false;
           updateRunningUI(false, state.active_call_app);
         } else {
+          const inSel = $("#inSelect");
+          const outSel = $("#outSelect");
+          const monSel = $("#monSelect");
           const res = await api("/api/start", "POST", {
-            input_idx: Number($("#inSelect").value),
-            output_idx: Number($("#outSelect").value),
-            monitor_idx: Number($("#monSelect").value),
+            input_idx: Number(inSel.value),
+            output_idx: Number(outSel.value),
+            monitor_idx: Number(monSel.value),
+            input_name: inSel.options[inSel.selectedIndex]?.text || null,
+            output_name: outSel.options[outSel.selectedIndex]?.text || null,
+            monitor_name: monSel.options[monSel.selectedIndex]?.text || null,
             monitor_enabled: $("#monitorCheck").checked,
           });
           state.running = true;

@@ -145,13 +145,40 @@ def restore_normal_mic(preferred_id: str | None = None) -> tuple[str, str]:
     return _run_audio_switch("restore-mic")
 
 
+_pa_lock = threading.Lock()
+
+
 def refresh_portaudio() -> None:
     """Safely re-initialize PortAudio to pick up newly plugged/installed devices."""
-    try:
-        sd._terminate()
-        sd._initialize()
-    except Exception:
-        pass
+    with _pa_lock:
+        try:
+            sd._terminate()
+            sd._initialize()
+        except Exception:
+            pass
+
+
+def resolve_device_by_name(name: str | None, is_input: bool, api_substr: str = "WASAPI") -> int | None:
+    """Find live PortAudio device index matching name and host API."""
+    if not name:
+        return None
+    target = name.upper()
+    prefix = target[:18]
+    hostapis = {i: a["name"] for i, a in enumerate(sd.query_hostapis())}
+    fallback_idx: int | None = None
+    for idx, d in enumerate(sd.query_devices()):
+        api = hostapis.get(d["hostapi"], "")
+        if is_input and d["max_input_channels"] <= 0:
+            continue
+        if not is_input and d["max_output_channels"] <= 0:
+            continue
+        d_upper = d["name"].upper()
+        if d_upper == target or prefix in d_upper or d_upper[:18] in target:
+            if api_substr.upper() in api.upper():
+                return idx
+            if fallback_idx is None:
+                fallback_idx = idx
+    return fallback_idx
 
 
 def is_windows_default_output_virtual() -> bool:
@@ -204,13 +231,16 @@ class AudioRouter:
 
     def start(
         self,
-        input_device: int,
-        output_device: int,
+        input_device: int | None = None,
+        output_device: int | None = None,
         monitor_device: int | None = None,
         block_size: int = 480,
         monitor_enabled: bool = False,
+        input_name: str | None = None,
+        output_name: str | None = None,
+        monitor_name: str | None = None,
     ) -> None:
-        """Start low-latency audio routing with feedback-loop protection."""
+        """Start low-latency audio routing with dynamic device resolution & fallbacks."""
         self.stop()
         self.last_error = None
         self.underruns = 0
@@ -223,9 +253,32 @@ class AudioRouter:
         self._last_out_sample = 0.0
         self._last_mon_sample = 0.0
 
+        # Refresh PortAudio so newly connected Bluetooth headsets / USB mics have fresh indices
+        refresh_portaudio()
+
+        if input_name:
+            resolved = resolve_device_by_name(input_name, True, "WASAPI")
+            if resolved is not None:
+                input_device = resolved
+        if output_name:
+            resolved = resolve_device_by_name(output_name, False, "WASAPI")
+            if resolved is not None:
+                output_device = resolved
+        if monitor_name:
+            resolved = resolve_device_by_name(monitor_name, False, "WASAPI")
+            if resolved is not None:
+                monitor_device = resolved
+
+        if input_device is None or output_device is None:
+            raise ValueError("Missing valid input or output audio device.")
+
         in_info = sd.query_devices(input_device)
         out_info = sd.query_devices(output_device)
-        if _is_virtual_name(in_info["name"]) and _is_virtual_name(out_info["name"]):
+        in_resolved_name = input_name or in_info["name"]
+        out_resolved_name = output_name or out_info["name"]
+        mon_resolved_name = monitor_name or (sd.query_devices(monitor_device)["name"] if monitor_device is not None else None)
+
+        if _is_virtual_name(in_resolved_name) and _is_virtual_name(out_resolved_name):
             raise ValueError(
                 "Input and Output are both set to a Virtual Cable, which causes a feedback loop. "
                 "Select your real Microphone as Input."
@@ -237,12 +290,6 @@ class AudioRouter:
             except queue.Empty:
                 break
 
-        self.running = True
-        self._worker_thread = threading.Thread(target=self._process_loop, daemon=True)
-        self._worker_thread.start()
-
-        in_ch = min(2, max(1, int(in_info["max_input_channels"])))
-        out_ch = min(2, max(1, int(out_info["max_output_channels"])))
         prebuffer_samples = block_size * 4  # 40 ms jitter shield absorbs WASAPI burst timing
 
         def _in_cb(indata: np.ndarray, frames: int, time_info, status) -> None:
@@ -319,40 +366,38 @@ class AudioRouter:
                 blocksize=block_size, latency=lat, callback=_out_cb,
             )
             if mon_dev is not None and mon_dev != out_dev:
-                mi = sd.query_devices(mon_dev)
-                mc = min(2, max(1, int(mi["max_output_channels"])))
-                self._mon_stream = sd.OutputStream(
-                    device=mon_dev, samplerate=SAMPLE_RATE, channels=mc, dtype="float32",
-                    blocksize=block_size, latency=lat, callback=_mon_cb,
-                )
-                self._mon_stream.start()
+                try:
+                    mi = sd.query_devices(mon_dev)
+                    mc = min(2, max(1, int(mi["max_output_channels"])))
+                    self._mon_stream = sd.OutputStream(
+                        device=mon_dev, samplerate=SAMPLE_RATE, channels=mc, dtype="float32",
+                        blocksize=block_size, latency=lat, callback=_mon_cb,
+                    )
+                    self._mon_stream.start()
+                except Exception:
+                    # Monitor headphones failing should never block the voice call output
+                    self._mon_stream = None
             self._out_stream.start()
             self._in_stream.start()
 
-        def _find_directsound_match(dev_idx: int | None, is_input: bool) -> int | None:
-            if dev_idx is None:
-                return None
-            target = sd.query_devices(dev_idx)["name"].upper()
-            hostapis = {i: a["name"] for i, a in enumerate(sd.query_hostapis())}
-            for idx, d in enumerate(sd.query_devices()):
-                if "DirectSound" in hostapis.get(d["hostapi"], ""):
-                    if is_input and d["max_input_channels"] > 0 and target[:16] in d["name"].upper():
-                        return idx
-                    if not is_input and d["max_output_channels"] > 0 and target[:16] in d["name"].upper():
-                        return idx
-            return dev_idx
-
-        last_exc: Exception | None = None
         attempts = [
             (input_device, output_device, monitor_device, "low"),
             (input_device, output_device, monitor_device, "high"),
             (
-                _find_directsound_match(input_device, True) or input_device,
-                _find_directsound_match(output_device, False) or output_device,
-                _find_directsound_match(monitor_device, False),
+                resolve_device_by_name(in_resolved_name, True, "DirectSound") or input_device,
+                resolve_device_by_name(out_resolved_name, False, "DirectSound") or output_device,
+                resolve_device_by_name(mon_resolved_name, False, "DirectSound") if mon_resolved_name else None,
+                "low",
+            ),
+            (
+                resolve_device_by_name(in_resolved_name, True, "MME") or input_device,
+                resolve_device_by_name(out_resolved_name, False, "MME") or output_device,
+                resolve_device_by_name(mon_resolved_name, False, "MME") if mon_resolved_name else None,
                 "low",
             ),
         ]
+
+        last_exc: Exception | None = None
         for idx_try, (i_d, o_d, m_d, lat) in enumerate(attempts):
             try:
                 _open_and_start(i_d, o_d, m_d, lat)
@@ -374,6 +419,10 @@ class AudioRouter:
             self.last_error = str(last_exc)
             self.stop()
             raise last_exc
+
+        self.running = True
+        self._worker_thread = threading.Thread(target=self._process_loop, daemon=True)
+        self._worker_thread.start()
 
     def _process_loop(self) -> None:
         max_buf = int(SAMPLE_RATE * 0.28)  # Keep latency tightly bounded (<280 ms)
