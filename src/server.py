@@ -52,10 +52,9 @@ WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 VBCABLE_EXE = ROOT_DIR / "drivers" / "vbcable" / "VBCABLE_Setup_x64.exe"
 
 MODE_LABELS = {
-    "indian_female": "Indian Female (Crystal HD)",
+    "indian_female": "Indian Female (AI)",
     "deep_bass": "Deep Bass Male",
     "broadcast": "Broadcast Studio",
-    "indian_female_ai": "Female AI (RVC)",
     "bypass": "Clean Mic",
 }
 
@@ -162,8 +161,8 @@ class EngineState:
                 self.rvc = eng
                 self.rvc_provider = "Intel Arc DirectML" if "Dml" in eng.active_provider else eng.active_provider
                 self.rvc_status = "ready"
-                if self.mode == "indian_female_ai":
-                    self.apply_mode("indian_female_ai")
+                if self.mode == "indian_female":
+                    self.apply_mode("indian_female")
             except Exception as exc:
                 self.rvc_error = str(exc)
                 self.rvc_status = "error"
@@ -175,12 +174,6 @@ class EngineState:
             raise ValueError(f"Unknown mode: {mode}")
         self.mode = mode
         if mode == "indian_female":
-            self.pitch = self.world_female.cfg.pitch_shift
-            self.formant = self.world_female.cfg.formant_shift
-            self.gate_db = self.world_female.cfg.gate_db
-            self.world_female.reset()
-            self.router.set_processor(self.world_female.process)
-        elif mode == "indian_female_ai":
             if self.rvc is not None:
                 self.pitch = self.rvc.cfg.pitch_shift
                 self.gate_db = self.rvc.cfg.gate_db
@@ -188,7 +181,12 @@ class EngineState:
                 self.rvc.reset()
                 self.router.set_processor(self.rvc.process)
             else:
-                self.pitch = 10.0
+                # Fallback to clean WORLD female if optional RVC models are not installed
+                self.pitch = self.world_female.cfg.pitch_shift
+                self.formant = self.world_female.cfg.formant_shift
+                self.gate_db = self.world_female.cfg.gate_db
+                self.world_female.reset()
+                self.router.set_processor(self.world_female.process)
         else:
             p = DSP_PRESETS[mode]
             self.pitch = p.pitch_semitones
@@ -225,10 +223,10 @@ class EngineState:
             self.keep_in_background = bool(keep_in_background)
 
         if self.mode == "indian_female":
-            self.world_female.update_config(pitch_shift=self.pitch, formant_shift=self.formant, gate_db=self.gate_db)
-        elif self.mode == "indian_female_ai":
             if self.rvc is not None:
                 self.rvc.update_config(pitch_shift=self.pitch, block_ms=self.block_ms, gate_db=self.gate_db)
+            else:
+                self.world_female.update_config(pitch_shift=self.pitch, formant_shift=self.formant, gate_db=self.gate_db)
         else:
             base = DSP_PRESETS[self.mode]
             custom = DSPPreset(**vars(base))
@@ -246,15 +244,13 @@ class EngineState:
         self.router.monitor_enabled = False
         self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-62.0)
         if self.rvc is not None:
-            self.rvc.update_config(pitch_shift=10.0, block_ms=160, gate_db=-45.0)
+            self.rvc.update_config(pitch_shift=10.0, block_ms=160, gate_db=-52.0)
         self.apply_mode(self.mode)
 
     # ---------------------------------------------- Call & Mic Auto-Switch --
     def activate_cable_mode(self, mode_override: str | None = None, for_call: bool = False) -> None:
         with self._state_lock:
             if mode_override and mode_override in MODE_LABELS:
-                if mode_override == "indian_female_ai" and self.rvc is None:
-                    mode_override = "indian_female"
                 self.apply_mode(mode_override)
             else:
                 self.apply_mode(self.mode)
@@ -264,7 +260,7 @@ class EngineState:
             if self.input_idx is None or self.output_idx is None:
                 raise RuntimeError("No valid microphone or CABLE Input device found.")
 
-            prebuf = 100 if self.mode == "indian_female" else (180 if self.mode == "indian_female_ai" else 40)
+            prebuf = 180 if (self.mode == "indian_female" and self.rvc is not None) else (100 if self.mode == "indian_female" else 40)
             self.router.start(
                 input_device=self.input_idx,
                 output_device=self.output_idx,
@@ -496,15 +492,8 @@ def get_state() -> dict:
 
 @app.post("/api/mode")
 def set_mode(req: ModeReq) -> dict:
-    if req.mode == "indian_female_ai" and STATE.rvc is None:
-        if STATE.rvc_status == "optional":
-            raise HTTPException(
-                status_code=400,
-                detail="Optional AI RVC models are not installed. Use 'Indian Female (Crystal HD)' or place RVC ONNX weights in models/.",
-            )
-        if STATE.rvc_status == "error":
-            raise HTTPException(status_code=500, detail=STATE.rvc_error or "AI model failed to load")
-        raise HTTPException(status_code=409, detail="AI Clone model is still warming up on DirectML...")
+    if req.mode == "indian_female" and STATE.rvc is None and STATE.rvc_status == "loading":
+        raise HTTPException(status_code=409, detail="Indian Female AI model is still warming up on DirectML...")
     try:
         STATE.apply_mode(req.mode)
         if STATE.router.running and STATE.active_call_app:
@@ -536,8 +525,8 @@ def reset_defaults_endpoint() -> dict:
 
 @app.post("/api/start")
 def start_audio(req: StartReq) -> dict:
-    if STATE.mode == "indian_female_ai" and STATE.rvc is None:
-        raise HTTPException(status_code=409, detail="AI Clone model still warming up. Wait 2 seconds or use Indian Female (Crystal HD).")
+    if STATE.mode == "indian_female" and STATE.rvc is None and STATE.rvc_status == "loading":
+        raise HTTPException(status_code=409, detail="Indian Female AI model still warming up. Wait 2 seconds and try again.")
     if req.input_idx is not None:
         STATE.input_idx = req.input_idx
     if req.output_idx is not None:
@@ -641,11 +630,12 @@ async def ws_telemetry(ws: WebSocket) -> None:
         while True:
             r = STATE.router
             if STATE.mode == "indian_female":
-                proc_ms = STATE.world_female.last_infer_ms
-                blk_ms = STATE.world_female.cfg.block_ms
-            elif STATE.mode == "indian_female_ai" and STATE.rvc is not None:
-                proc_ms = STATE.rvc.last_infer_ms
-                blk_ms = STATE.block_ms
+                if STATE.rvc is not None:
+                    proc_ms = STATE.rvc.last_infer_ms
+                    blk_ms = STATE.block_ms
+                else:
+                    proc_ms = STATE.world_female.last_infer_ms
+                    blk_ms = STATE.world_female.cfg.block_ms
             else:
                 proc_ms = r.avg_proc_ms
                 blk_ms = 10

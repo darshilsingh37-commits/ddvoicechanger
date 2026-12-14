@@ -38,7 +38,7 @@ class RVCConfig:
     context_ms: int = 800          # Past audio context in ms for ContentVec self-attention
     crossfade_ms: int = 18         # SOLA crossfade duration in ms
     sola_search_ms: int = 14       # SOLA phase alignment search window in ms
-    gate_db: float = -45.0         # Silence skip gate (saves GPU when not speaking)
+    gate_db: float = -52.0         # Gentle silence skip threshold (preserves soft words)
     fcpe_threshold: float = 0.28   # Voicing threshold
 
 
@@ -292,7 +292,7 @@ class RVCOnnxEngine:
                 self._ring_48k[: -self.block_48k] = self._ring_48k[self.block_48k :]
                 self._ring_48k[-self.block_48k :] = new_block_48k
 
-                if self._silence_blocks > 2:
+                if self._silence_blocks > 4:
                     silence_blk = np.zeros(self.block_48k, dtype=np.float32)
                     silence_blk[: self.cf_48k] = self._sola_tail * self.fade_out
                     self._sola_tail.fill(0.0)

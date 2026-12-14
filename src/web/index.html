@@ -138,7 +138,7 @@
     .tab-panel.active { display: flex; }
     /* Voice Cards */
     .voices-grid {
-      display: grid; grid-template-columns: repeat(5, 1fr); gap: 9px;
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
     }
     .voice-card {
       position: relative; cursor: pointer; text-align: left;
@@ -290,9 +290,9 @@
     <section id="tab-studio" class="tab-panel active">
       <div class="voices-grid">
         <button class="voice-card ai" data-mode="indian_female">
-          <span class="v-badge">Crystal HD</span>
+          <span class="v-badge">AI · DirectML</span>
           <div class="v-title">Indian Female</div>
-          <div class="v-desc">Natural WORLD vocal-tract female voice, 100% clear words</div>
+          <div class="v-desc">Neural RVC v2 voice accelerated on Intel Arc GPU</div>
         </button>
         <button class="voice-card active" data-mode="deep_bass">
           <span class="v-badge">DSP · &lt;15ms</span>
@@ -303,11 +303,6 @@
           <span class="v-badge">DSP · &lt;10ms</span>
           <div class="v-title">Broadcast Studio</div>
           <div class="v-desc">Crisp podcast clarity, proximity bass &amp; compressor</div>
-        </button>
-        <button class="voice-card ai" data-mode="indian_female_ai">
-          <span class="v-badge">AI · DirectML</span>
-          <div class="v-title">Female AI (RVC)</div>
-          <div class="v-desc">Neural RVC voice clone (experimental timbre)</div>
         </button>
         <button class="voice-card neutral" data-mode="bypass">
           <span class="v-badge">Bypass</span>
@@ -505,7 +500,7 @@
       $("#pitchSlider").value = pitch;
       $("#pitchVal").textContent = `${pitch >= 0 ? "+" : ""}${Number(pitch).toFixed(1)} st`;
       $("#formantSlider").value = formant;
-      $("#formantSlider").disabled = mode === "indian_female_ai";
+      $("#formantSlider").disabled = mode === "indian_female" && state?.rvc_status === "ready";
       $("#formantVal").textContent = `${formant >= 0 ? "+" : ""}${Number(formant).toFixed(1)} st`;
       $("#gateSlider").value = gateDb;
       $("#gateVal").textContent = `${Math.round(gateDb)} dB`;

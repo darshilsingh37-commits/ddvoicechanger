@@ -208,4 +208,5 @@ class WorldFemaleEngine:
                 self._out_fifo = np.zeros(0, dtype=np.float32)
 
             y64, self._post_zi = signal.sosfilt(self._post_sos, y.astype(np.float64), zi=self._post_zi)
-            return (0.92 * np.tanh((y64.astype(np.float32) * 1.25) / 0.92)).astype(np.float32)
+            # Clean headroom (no aggressive overdrive/clipping)
+            return np.clip(y64.astype(np.float32) * 0.85, -0.95, 0.95)
