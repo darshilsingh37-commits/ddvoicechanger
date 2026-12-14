@@ -1,4 +1,12 @@
-"""Real-time RVC ONNX + DirectML voice conversion engine with contiguous resampling & SOLA."""
+"""Real-time RVC ONNX + DirectML voice conversion engine.
+
+Includes:
+- Input 80 Hz high-pass & gentle RMS AGC for clean feature/pitch extraction
+- Exact ContentVec + FCPE frame alignment with 30 ms HiFiGAN tail padding
+- Voiced F0 median smoothing & natural pitch clamping (eliminates squeaks/cracks)
+- Energy-normalized SOLA crossfading for seamless chunk stitching
+- Post-RVC warmth & de-harsh studio EQ + limiter
+"""
 
 from __future__ import annotations
 
@@ -25,13 +33,13 @@ F0_MEL_MAX = 1127.0 * np.log(1.0 + 1100.0 / 700.0)
 
 @dataclass
 class RVCConfig:
-    pitch_shift: float = 10.0      # Semitones (+9 to +12 for male->female, 0 for female->female)
+    pitch_shift: float = 10.0      # Semitones (+8 to +11 for natural male->female, 0 for female->female)
     block_ms: int = 160            # Processing chunk size in ms (120-240 ms)
     context_ms: int = 480          # Past audio context in ms
-    crossfade_ms: int = 16         # SOLA crossfade duration in ms
-    sola_search_ms: int = 12       # SOLA phase alignment search window in ms
+    crossfade_ms: int = 18         # SOLA crossfade duration in ms
+    sola_search_ms: int = 14       # SOLA phase alignment search window in ms
     gate_db: float = -45.0         # Silence skip gate (saves GPU when not speaking)
-    fcpe_threshold: float = 0.25   # Voicing threshold
+    fcpe_threshold: float = 0.28   # Voicing threshold
 
 
 def _local_average_cents(sal: np.ndarray, cents: np.ndarray, width: int = 4) -> np.ndarray:
@@ -39,6 +47,16 @@ def _local_average_cents(sal: np.ndarray, cents: np.ndarray, width: int = 4) -> 
     idx = np.clip(sal.argmax(1)[:, None] + np.arange(-width, width + 1)[None, :], 0, k - 1)
     w = np.maximum(np.take_along_axis(sal, idx, 1), 0.0)
     return (w * cents[idx]).sum(1) / np.maximum(w.sum(1), 1e-12)
+
+
+def _design_peaking_sos(freq: float, gain_db: float, q: float, sr: int) -> np.ndarray:
+    a = 10.0 ** (gain_db / 40.0)
+    w0 = 2.0 * np.pi * freq / sr
+    alpha = np.sin(w0) / (2.0 * q)
+    cos_w0 = np.cos(w0)
+    b0, b1, b2 = 1.0 + alpha * a, -2.0 * cos_w0, 1.0 - alpha * a
+    a0, a1, a2 = 1.0 + alpha / a, -2.0 * cos_w0, 1.0 - alpha / a
+    return np.array([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]], dtype=np.float64)
 
 
 class RVCOnnxEngine:
@@ -75,6 +93,21 @@ class RVCOnnxEngine:
         self.rvc_is_half = "float16" in self.rvc_sess.get_inputs()[0].type
         self.active_provider = self.rvc_sess.get_providers()[0]
 
+        # Input high-pass (80 Hz) & Post-RVC vocal polish EQ (85 Hz HPF + warmth + de-harsh + air)
+        self._in_hp_sos = signal.butter(2, 80.0, btype="highpass", fs=48000, output="sos")
+        self._in_hp_zi = np.zeros((self._in_hp_sos.shape[0], 2), dtype=np.float64)
+
+        self._post_sos = np.vstack(
+            [
+                signal.butter(2, 85.0, btype="highpass", fs=48000, output="sos"),
+                _design_peaking_sos(230.0, 2.2, 1.0, 48000),   # Natural female chest warmth
+                _design_peaking_sos(4700.0, -3.2, 1.4, 48000), # Reduce HiFiGAN metallic buzz
+                _design_peaking_sos(8000.0, 1.6, 0.9, 48000),  # Crisp vocal air
+            ]
+        )
+        self._post_zi = np.zeros((self._post_sos.shape[0], 2), dtype=np.float64)
+        self._agc_gain = 1.0
+
         self._setup_buffers()
         self._warmup()
 
@@ -84,10 +117,13 @@ class RVCOnnxEngine:
         self.cf_48k = int(round(self.cfg.crossfade_ms * 48))
         self.sola_48k = int(round(self.cfg.sola_search_ms * 48))
 
+        # 30 ms right lookahead pad so HiFiGAN edge distortion is sliced off cleanly
+        self.pad_right_16k = 480
+        self.pad_right_48k = 1440
+
         self.fade_in = np.sin(np.linspace(0.0, np.pi / 2.0, self.cf_48k, dtype=np.float32)) ** 2
         self.fade_out = 1.0 - self.fade_in
 
-        # Contiguous 48 kHz rolling ring buffer eliminates per-10ms resampling edge clicks
         self._ring_48k = np.zeros(self.ctx_48k + self.block_48k, dtype=np.float32)
         self._pending_48k = np.zeros(0, dtype=np.float32)
         self._sola_tail = np.zeros(self.cf_48k, dtype=np.float32)
@@ -109,6 +145,9 @@ class RVCOnnxEngine:
             self._sola_tail.fill(0.0)
             self._out_fifo = np.zeros(0, dtype=np.float32)
             self._silence_blocks = 0
+            self._in_hp_zi.fill(0.0)
+            self._post_zi.fill(0.0)
+            self._agc_gain = 1.0
 
     def update_config(
         self, pitch_shift: float | None = None, block_ms: int | None = None, gate_db: float | None = None
@@ -122,6 +161,17 @@ class RVCOnnxEngine:
                 self.cfg.block_ms = int(block_ms)
                 self._setup_buffers()
 
+    @staticmethod
+    def _smooth_voiced_f0(f0: np.ndarray) -> np.ndarray:
+        """3-point median filter on voiced segments only to remove octave spikes."""
+        out = f0.copy()
+        nz = np.flatnonzero(f0 > 0.0)
+        if len(nz) >= 3:
+            for k in range(1, len(out) - 1):
+                if out[k] > 0.0 and out[k - 1] > 0.0 and out[k + 1] > 0.0:
+                    out[k] = float(np.median(f0[k - 1 : k + 2]))
+        return out
+
     def _extract_pitch(self, audio_16k: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         sal = self.fcpe_sess.run(None, {self.fcpe_in: audio_16k[None, :]})[0][0].astype(np.float64)
         cents = _local_average_cents(sal, FCPE_CENTS)
@@ -129,8 +179,17 @@ class RVCOnnxEngine:
         conf = sal.max(1)
         f0 = np.where(conf > self.cfg.fcpe_threshold, f0, 0.0)
 
+        # Clean single-frame octave glitches before shifting
+        f0 = self._smooth_voiced_f0(f0)
+
         if abs(self.cfg.pitch_shift) > 0.01:
             f0 = np.where(f0 > 0.0, f0 * (2.0 ** (self.cfg.pitch_shift / 12.0)), 0.0)
+
+        # Soft clamp voiced F0 into natural speaking range to prevent harsh squeaks
+        if self.cfg.pitch_shift >= 4.0:
+            f0 = np.where(f0 > 0.0, np.clip(f0, 130.0, 360.0), 0.0)
+        else:
+            f0 = np.where(f0 > 0.0, np.clip(f0, 65.0, 480.0), 0.0)
 
         pitchf = f0.astype(np.float32)
         f0_mel = 1127.0 * np.log(1.0 + f0 / 700.0)
@@ -141,11 +200,17 @@ class RVCOnnxEngine:
         return pitch, pitchf
 
     def _infer_window(self, audio_16k: np.ndarray) -> np.ndarray:
-        feats = self.cv_sess.run(None, {self.cv_in: audio_16k[None, :]})[0]
-        feats_2x = np.repeat(feats, 2, axis=1)
-        pitch, pitchf = self._extract_pitch(audio_16k)
+        # Pad right side with 30 ms for HiFiGAN edge discard, plus 400 samples for ContentVec CNN receptive field
+        audio_padded_f0 = np.pad(audio_16k, (0, self.pad_right_16k), mode="constant")
+        audio_padded_cv = np.pad(audio_padded_f0, (0, 400), mode="constant")
 
-        t_len = min(feats_2x.shape[1], len(pitch))
+        feats = self.cv_sess.run(None, {self.cv_in: audio_padded_cv[None, :]})[0]
+        feats_2x = np.repeat(feats, 2, axis=1)
+        pitch, pitchf = self._extract_pitch(audio_padded_f0)
+
+        # Align frame count from the left (both start at t=0 of audio_16k)
+        target_frames = len(audio_padded_f0) // 160
+        t_len = min(target_frames, feats_2x.shape[1], len(pitch))
         feats_2x = feats_2x[:, :t_len, :]
         pitch = pitch[:t_len][None, :]
         pitchf = pitchf[:t_len][None, :]
@@ -170,7 +235,11 @@ class RVCOnnxEngine:
         elif self.model_sr != 48000:
             g = np.gcd(48000, self.model_sr)
             audio_out = signal.resample_poly(audio_out, 48000 // g, self.model_sr // g).astype(np.float32)
-        return (0.94 * np.tanh(audio_out / 0.94)).astype(np.float32)
+
+        # Discard trailing 30 ms HiFiGAN edge artifact region
+        if len(audio_out) > self.pad_right_48k + self.block_48k:
+            audio_out = audio_out[: -self.pad_right_48k]
+        return audio_out
 
     def _sola_append(self, synth_48k: np.ndarray) -> np.ndarray:
         need = self.block_48k + self.cf_48k + self.sola_48k
@@ -180,9 +249,13 @@ class RVCOnnxEngine:
 
         best_lag = 0
         if np.max(np.abs(self._sola_tail)) > 1e-4:
-            corr = signal.correlate(seg[: self.cf_48k + self.sola_48k], self._sola_tail, mode="valid")
-            if len(corr) > 0:
-                best_lag = int(np.argmax(corr))
+            search = seg[: self.cf_48k + self.sola_48k]
+            corr = signal.correlate(search, self._sola_tail, mode="valid")
+            # Energy-normalized correlation prevents biasing toward louder samples
+            energy = np.convolve(search * search, np.ones(self.cf_48k, dtype=np.float32), mode="valid")
+            ncc = corr / (np.sqrt(np.maximum(energy, 1e-8)) + 1e-6)
+            if len(ncc) > 0:
+                best_lag = int(np.argmax(ncc))
 
         aligned = seg[best_lag : best_lag + self.cf_48k + self.block_48k]
         if len(aligned) < self.cf_48k + self.block_48k:
@@ -199,20 +272,30 @@ class RVCOnnxEngine:
             return audio_48k
 
         with self._lock:
-            self._pending_48k = np.concatenate([self._pending_48k, audio_48k])
+            # 1. Input rumble removal + gentle AGC for clear pitch tracking
+            hp64, self._in_hp_zi = signal.sosfilt(self._in_hp_sos, audio_48k.astype(np.float64), zi=self._in_hp_zi)
+            clean_in = hp64.astype(np.float32)
+            self._pending_48k = np.concatenate([self._pending_48k, clean_in])
 
             while len(self._pending_48k) >= self.block_48k:
                 new_block_48k = self._pending_48k[: self.block_48k]
                 self._pending_48k = self._pending_48k[self.block_48k :]
 
-                self._ring_48k[: -self.block_48k] = self._ring_48k[self.block_48k :]
-                self._ring_48k[-self.block_48k :] = new_block_48k
+                rms = float(np.sqrt(np.mean(new_block_48k * new_block_48k) + 1e-12))
+                rms_db = 20.0 * float(np.log10(rms + 1e-9))
 
-                rms_db = 20.0 * float(np.log10(np.sqrt(np.mean(new_block_48k * new_block_48k) + 1e-12) + 1e-9))
-                if rms_db < self.cfg.gate_db:
-                    self._silence_blocks += 1
-                else:
+                # Gentle AGC toward -20 dBFS (0.10 RMS) when speaking
+                if rms_db >= self.cfg.gate_db:
+                    target_gain = float(np.clip(0.11 / max(rms, 1e-4), 0.7, 3.2))
+                    self._agc_gain = 0.7 * self._agc_gain + 0.3 * target_gain
+                    scaled_block = np.clip(new_block_48k * self._agc_gain, -0.95, 0.95)
                     self._silence_blocks = 0
+                else:
+                    scaled_block = new_block_48k * self._agc_gain
+                    self._silence_blocks += 1
+
+                self._ring_48k[: -self.block_48k] = self._ring_48k[self.block_48k :]
+                self._ring_48k[-self.block_48k :] = scaled_block
 
                 if self._silence_blocks > 2:
                     silence_blk = np.zeros(self.block_48k, dtype=np.float32)
@@ -221,7 +304,6 @@ class RVCOnnxEngine:
                     self._out_fifo = np.concatenate([self._out_fifo, silence_blk])
                 else:
                     t0 = time.perf_counter()
-                    # Downsample full contiguous 48kHz window once per inference (zero edge clicks)
                     audio_16k = signal.resample_poly(self._ring_48k, 1, 3).astype(np.float32)
                     synth_48k = self._infer_window(audio_16k)
                     self.last_infer_ms = (time.perf_counter() - t0) * 1000.0
@@ -235,4 +317,7 @@ class RVCOnnxEngine:
                 pad = n - len(self._out_fifo)
                 y = np.concatenate([np.zeros(pad, dtype=np.float32), self._out_fifo])
                 self._out_fifo = np.zeros(0, dtype=np.float32)
-            return y
+
+            # 2. Post-RVC studio warmth + de-harsh EQ + soft limiter
+            y64, self._post_zi = signal.sosfilt(self._post_sos, y.astype(np.float64), zi=self._post_zi)
+            return (0.92 * np.tanh((y64.astype(np.float32) * 1.15) / 0.92)).astype(np.float32)

@@ -229,7 +229,7 @@ class EngineState:
         self.monitor_enabled = False
         self.router.monitor_enabled = False
         if self.rvc is not None:
-            self.rvc.update_config(pitch_shift=12.0, block_ms=160, gate_db=-45.0)
+            self.rvc.update_config(pitch_shift=10.0, block_ms=160, gate_db=-45.0)
         self.apply_mode(self.mode)
 
     # ---------------------------------------------- Call & Mic Auto-Switch --
