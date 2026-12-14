@@ -10,9 +10,17 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
+import urllib.request
 import webbrowser
+
+# pythonw.exe sets stdout/stderr to None, which crashes uvicorn's DefaultFormatter.isatty()
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
@@ -541,6 +549,12 @@ def refresh_devices() -> dict:
     return get_state()
 
 
+@app.post("/api/open-window")
+def open_window_endpoint() -> dict:
+    STATE.open_studio_window()
+    return {"ok": True}
+
+
 @app.post("/api/quit")
 def quit_app() -> dict:
     threading.Timer(0.15, STATE.quit_application).start()
@@ -587,10 +601,29 @@ def _find_free_port(start: int = 8765) -> int:
     return 8765
 
 
+def _wait_and_open_window(port: int) -> None:
+    for _ in range(100):
+        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+            if s.connect_ex(("127.0.0.1", port)) == 0:
+                STATE.open_studio_window()
+                return
+        time.sleep(0.1)
+
+
 def main() -> None:
+    # If already running in tray on default port, bring up existing window and exit
+    try:
+        with urllib.request.urlopen("http://127.0.0.1:8765/api/state", timeout=0.6) as r:
+            if r.status == 200:
+                req = urllib.request.Request("http://127.0.0.1:8765/api/open-window", data=b"{}", method="POST")
+                urllib.request.urlopen(req, timeout=1.0)
+                return
+    except Exception:
+        pass
+
     STATE.port = _find_free_port(8765)
-    threading.Timer(0.7, STATE.open_studio_window).start()
-    uvicorn.run(app, host="127.0.0.1", port=STATE.port, log_level="warning")
+    threading.Thread(target=_wait_and_open_window, args=(STATE.port,), daemon=True).start()
+    uvicorn.run(app, host="127.0.0.1", port=STATE.port, log_config=None, log_level="warning")
 
 
 if __name__ == "__main__":
