@@ -1,0 +1,11 @@
+# Virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*.pyo
+.pytest_cache/
+tmp*/
+
+# Large binary weights (>100MB GitHub limit) & third-party driver installer
+models/*.onnx
+drivers/
