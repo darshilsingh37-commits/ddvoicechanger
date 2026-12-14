@@ -517,6 +517,9 @@
       if (status === "ready") {
         el.textContent = `AI Ready (${provider || "DirectML"})`;
         el.style.color = "#86efac";
+      } else if (status === "optional") {
+        el.textContent = "Crystal HD Ready";
+        el.style.color = "#86efac";
       } else if (status === "error") {
         el.textContent = "AI Model Error";
         el.style.color = "#fca5a5";

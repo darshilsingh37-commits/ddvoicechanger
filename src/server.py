@@ -151,6 +151,11 @@ class EngineState:
             self.monitor_name = matched_mon.name
 
     def preload_rvc(self) -> None:
+        required = ("contentvec.onnx", "fcpe.onnx", "indian_female.onnx")
+        if any(not (MODELS_DIR / f).exists() for f in required):
+            self.rvc_status = "optional"
+            return
+
         def _run() -> None:
             try:
                 eng = RVCOnnxEngine(MODELS_DIR, "indian_female")
@@ -490,6 +495,11 @@ def get_state() -> dict:
 @app.post("/api/mode")
 def set_mode(req: ModeReq) -> dict:
     if req.mode == "indian_female_ai" and STATE.rvc is None:
+        if STATE.rvc_status == "optional":
+            raise HTTPException(
+                status_code=400,
+                detail="Optional AI RVC models are not installed. Use 'Indian Female (Crystal HD)' or place RVC ONNX weights in models/.",
+            )
         if STATE.rvc_status == "error":
             raise HTTPException(status_code=500, detail=STATE.rvc_error or "AI model failed to load")
         raise HTTPException(status_code=409, detail="AI Clone model is still warming up on DirectML...")
