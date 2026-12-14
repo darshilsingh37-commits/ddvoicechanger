@@ -244,7 +244,7 @@ class EngineState:
         self.keep_in_background = True
         self.monitor_enabled = False
         self.router.monitor_enabled = False
-        self.world_female.update_config(pitch_shift=6.5, formant_shift=2.2, gate_db=-48.0)
+        self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-62.0)
         if self.rvc is not None:
             self.rvc.update_config(pitch_shift=10.0, block_ms=160, gate_db=-45.0)
         self.apply_mode(self.mode)
@@ -264,6 +264,7 @@ class EngineState:
             if self.input_idx is None or self.output_idx is None:
                 raise RuntimeError("No valid microphone or CABLE Input device found.")
 
+            prebuf = 100 if self.mode == "indian_female" else (180 if self.mode == "indian_female_ai" else 40)
             self.router.start(
                 input_device=self.input_idx,
                 output_device=self.output_idx,
@@ -273,6 +274,7 @@ class EngineState:
                 input_name=self.input_name,
                 output_name=self.output_name,
                 monitor_name=self.monitor_name,
+                prebuffer_ms=prebuf,
             )
             if self.auto_switch_mic or for_call:
                 set_cable_as_default_mic()

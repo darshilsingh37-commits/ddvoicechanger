@@ -239,6 +239,7 @@ class AudioRouter:
         input_name: str | None = None,
         output_name: str | None = None,
         monitor_name: str | None = None,
+        prebuffer_ms: int = 80,
     ) -> None:
         """Start low-latency audio routing with dynamic device resolution & fallbacks."""
         self.stop()
@@ -290,7 +291,7 @@ class AudioRouter:
             except queue.Empty:
                 break
 
-        prebuffer_samples = block_size * 4  # 40 ms jitter shield absorbs WASAPI burst timing
+        prebuffer_samples = max(block_size * 4, int(round(prebuffer_ms * SAMPLE_RATE / 1000.0)))
 
         def _in_cb(indata: np.ndarray, frames: int, time_info, status) -> None:
             mono = indata.mean(axis=1).astype(np.float32) if indata.shape[1] > 1 else indata[:, 0].copy()
@@ -425,7 +426,7 @@ class AudioRouter:
         self._worker_thread.start()
 
     def _process_loop(self) -> None:
-        max_buf = int(SAMPLE_RATE * 0.28)  # Keep latency tightly bounded (<280 ms)
+        max_buf = int(SAMPLE_RATE * 0.42)  # Keep latency bounded while allowing chunked engines room
         while self.running:
             try:
                 chunk = self._in_queue.get(timeout=0.05)

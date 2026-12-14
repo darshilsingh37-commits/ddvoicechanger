@@ -55,8 +55,9 @@ def test_world_female() -> None:
     assert np.all(np.isfinite(out))
     assert np.max(np.abs(out)) > 0.05
     avg_ms = sum(infer_times) / len(infer_times)
-    assert avg_ms < 100.0, f"WORLD Female slower than real-time: {avg_ms:.1f} ms"
-    print(f"[PASS] WORLD 'indian_female': avg infer {avg_ms:.1f} ms / 100 ms (RTF={avg_ms/100.0:.3f})")
+    blk_ms = float(eng.cfg.block_ms)
+    assert avg_ms < blk_ms, f"WORLD Female slower than real-time: {avg_ms:.1f} ms"
+    print(f"[PASS] WORLD 'indian_female': avg infer {avg_ms:.1f} ms / {int(blk_ms)} ms (RTF={avg_ms/blk_ms:.3f})")
 
 
 def test_rvc_indian_female() -> None:

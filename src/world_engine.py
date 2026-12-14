@@ -1,9 +1,9 @@
-"""Crystal-clear, word-accurate real-time Female voice engine using WORLD vocoder.
+"""Crystal-clear, word-accurate real-time Female voice engine using Harvest + WORLD.
 
-Uses DIO + StoneMask pitch tracking, CheapTrick spectral envelope warping,
-D4C aperiodicity preservation, voiced F0 median smoothing, and energy-normalized
-SOLA crossfading. Preserves 100% of spoken consonants and natural accent without
-neural phoneme hallucination.
+Uses 16 kHz Harvest F0 tracking (captures soft syllables & vocal fry without
+dropping voiced frames to whisper static), 24 kHz StoneMask + CheapTrick + D4C
+synthesis, 80 ms chunking with 30 ms right lookahead pad, energy-normalized SOLA,
+and a non-chopping soft noise gate.
 """
 
 from __future__ import annotations
@@ -19,13 +19,13 @@ from scipy import signal
 
 @dataclass
 class WorldConfig:
-    pitch_shift: float = 6.5      # Semitones (+5.5 to +8.0 for natural female pitch)
-    formant_shift: float = 2.2    # Semitones (+1.8 to +2.8 for natural female vocal tract)
-    block_ms: int = 100           # Processing chunk size in ms (80-140 ms)
-    context_ms: int = 240         # Past audio context in ms
+    pitch_shift: float = 6.2      # Semitones (+5.5 to +7.5 for natural female pitch)
+    formant_shift: float = 2.0    # Semitones (+1.6 to +2.5 for natural female vocal tract)
+    block_ms: int = 80            # Processing chunk size in ms (low latency + smooth)
+    context_ms: int = 220         # Past audio context in ms
     crossfade_ms: int = 16        # SOLA crossfade duration in ms
     sola_search_ms: int = 12      # SOLA phase alignment window in ms
-    gate_db: float = -48.0        # Silence skip threshold
+    gate_db: float = -62.0        # Gentle silence skip threshold (never chops soft words)
 
 
 def _design_peaking_sos(freq: float, gain_db: float, q: float, sr: int) -> np.ndarray:
@@ -39,7 +39,7 @@ def _design_peaking_sos(freq: float, gain_db: float, q: float, sr: int) -> np.nd
 
 
 class WorldFemaleEngine:
-    """Streaming WORLD vocoder processor operating at 48 kHz mono float32 I/O."""
+    """Streaming Harvest + WORLD vocoder processor operating at 48 kHz mono float32 I/O."""
 
     def __init__(self) -> None:
         self.cfg = WorldConfig()
@@ -47,16 +47,16 @@ class WorldFemaleEngine:
         self._lock = threading.Lock()
         self._bins: np.ndarray | None = None
 
-        # Input 80 Hz high-pass filter + smooth output EQ (warmth + presence clarity)
-        self._in_hp_sos = signal.butter(2, 80.0, btype="highpass", fs=48000, output="sos")
+        # Input 75 Hz rumble filter + smooth output vocal presence EQ
+        self._in_hp_sos = signal.butter(2, 75.0, btype="highpass", fs=48000, output="sos")
         self._in_hp_zi = np.zeros((self._in_hp_sos.shape[0], 2), dtype=np.float64)
 
         self._post_sos = np.vstack(
             [
-                signal.butter(2, 95.0, btype="highpass", fs=48000, output="sos"),
-                _design_peaking_sos(240.0, 1.8, 1.0, 48000),
-                _design_peaking_sos(3400.0, 2.2, 1.1, 48000),
-                _design_peaking_sos(8500.0, 1.5, 0.9, 48000),
+                signal.butter(2, 90.0, btype="highpass", fs=48000, output="sos"),
+                _design_peaking_sos(230.0, 1.8, 1.0, 48000),
+                _design_peaking_sos(3300.0, 2.4, 1.1, 48000),
+                _design_peaking_sos(8200.0, 1.4, 0.9, 48000),
             ]
         )
         self._post_zi = np.zeros((self._post_sos.shape[0], 2), dtype=np.float64)
@@ -104,28 +104,21 @@ class WorldFemaleEngine:
             if gate_db is not None:
                 self.cfg.gate_db = float(gate_db)
 
-    @staticmethod
-    def _smooth_f0(f0: np.ndarray) -> np.ndarray:
-        out = f0.copy()
-        for k in range(1, len(out) - 1):
-            if out[k] > 0.0 and out[k - 1] > 0.0 and out[k + 1] > 0.0:
-                out[k] = float(np.median(f0[k - 1 : k + 2]))
-        return out
-
     def _convert_window(self, x48: np.ndarray) -> np.ndarray:
-        x48_pad = np.pad(x48, (0, self.pad_48k), mode="edge")
-        x_w = np.ascontiguousarray(signal.resample_poly(x48_pad, 1, 2), dtype=np.float64)
+        x48_pad = np.pad(x48, (0, self.pad_48k), mode="constant")
+        x16 = np.ascontiguousarray(signal.resample_poly(x48_pad, 1, 3), dtype=np.float64)
+        x24 = np.ascontiguousarray(signal.resample_poly(x48_pad, 1, 2), dtype=np.float64)
 
-        f0, t = pw.dio(x_w, self.work_sr, frame_period=10.0, f0_floor=70.0, f0_ceil=420.0)
-        f0 = pw.stonemask(x_w, f0, t, self.work_sr)
-        f0 = self._smooth_f0(f0)
-        sp = pw.cheaptrick(x_w, f0, t, self.work_sr)
-        ap = pw.d4c(x_w, f0, t, self.work_sr)
+        # Harvest at 16 kHz preserves soft vowels & prevents whisper-static dropouts
+        f0, t_f0 = pw.harvest(x16, 16000, frame_period=10.0, f0_floor=65.0, f0_ceil=400.0)
+        f0 = pw.stonemask(x24, f0, t_f0, self.work_sr)
+        sp = pw.cheaptrick(x24, f0, t_f0, self.work_sr)
+        ap = pw.d4c(x24, f0, t_f0, self.work_sr)
 
         pitch_ratio = 2.0 ** (self.cfg.pitch_shift / 12.0)
         f0_s = np.where(f0 > 0.0, f0 * pitch_ratio, 0.0)
         if self.cfg.pitch_shift >= 3.0:
-            f0_s = np.where(f0_s > 0.0, np.clip(f0_s, 135.0, 380.0), 0.0)
+            f0_s = np.where(f0_s > 0.0, np.clip(f0_s, 135.0, 360.0), 0.0)
 
         formant_ratio = 2.0 ** (self.cfg.formant_shift / 12.0)
         n_bins = sp.shape[1]
@@ -135,7 +128,7 @@ class WorldFemaleEngine:
         i0 = np.clip(np.floor(src).astype(np.int64), 0, n_bins - 2)
         frac = (src - i0)[None, :]
         sp_s = np.ascontiguousarray(sp[:, i0] * (1.0 - frac) + sp[:, i0 + 1] * frac, dtype=np.float64)
-        sp_s[:, src >= n_bins - 1] *= 0.15
+        sp_s[:, src >= n_bins - 1] *= 0.2
 
         y_w = pw.synthesize(f0_s, sp_s, ap, self.work_sr, frame_period=10.0).astype(np.float32)
         y48 = signal.resample_poly(y_w, 2, 1).astype(np.float32)
@@ -184,13 +177,14 @@ class WorldFemaleEngine:
                 self._ring_48k[: -self.block_48k] = self._ring_48k[self.block_48k :]
                 self._ring_48k[-self.block_48k :] = blk
 
-                rms_db = 20.0 * float(np.log10(np.sqrt(np.mean(blk * blk) + 1e-12) + 1e-9))
-                if rms_db < self.cfg.gate_db:
+                # Use peak-based check + long 10-block (~800ms) hold so brief word pauses NEVER chop speech
+                peak_db = 20.0 * float(np.log10(float(np.max(np.abs(blk))) + 1e-9))
+                if peak_db < self.cfg.gate_db:
                     self._silence_blocks += 1
                 else:
                     self._silence_blocks = 0
 
-                if self._silence_blocks > 2:
+                if self._silence_blocks > 10:
                     sil = np.zeros(self.block_48k, dtype=np.float32)
                     sil[: self.cf_48k] = self._sola_tail * self.fade_out
                     self._sola_tail.fill(0.0)
@@ -200,6 +194,9 @@ class WorldFemaleEngine:
                     synth = self._convert_window(self._ring_48k)
                     self.last_infer_ms = (time.perf_counter() - t0) * 1000.0
                     out_blk = self._sola_append(synth)
+                    # Gentle attenuation only when below gate threshold (smoothly fades background noise)
+                    if peak_db < self.cfg.gate_db:
+                        out_blk = out_blk * 0.15
                     self._out_fifo = np.concatenate([self._out_fifo, out_blk])
 
             if len(self._out_fifo) >= n:
@@ -211,4 +208,4 @@ class WorldFemaleEngine:
                 self._out_fifo = np.zeros(0, dtype=np.float32)
 
             y64, self._post_zi = signal.sosfilt(self._post_sos, y.astype(np.float64), zi=self._post_zi)
-            return (0.92 * np.tanh((y64.astype(np.float32) * 1.2) / 0.92)).astype(np.float32)
+            return (0.92 * np.tanh((y64.astype(np.float32) * 1.25) / 0.92)).astype(np.float32)
