@@ -1,9 +1,4 @@
-"""Real-time RVC ONNX + DirectML voice conversion engine with SOLA overlap-add.
-
-Runs ContentVec, FCPE pitch extraction, and RVC v1/v2 ONNX synthesis on
-DirectML (Intel Arc / AMD / NVIDIA GPU) with automatic CPU fallback, using
-zero PyTorch dependencies at runtime.
-"""
+"""Real-time RVC ONNX + DirectML voice conversion engine with contiguous resampling & SOLA."""
 
 from __future__ import annotations
 
@@ -33,10 +28,10 @@ class RVCConfig:
     pitch_shift: float = 10.0      # Semitones (+9 to +12 for male->female, 0 for female->female)
     block_ms: int = 160            # Processing chunk size in ms (120-240 ms)
     context_ms: int = 480          # Past audio context in ms
-    crossfade_ms: int = 15         # SOLA crossfade duration in ms
-    sola_search_ms: int = 10       # SOLA phase alignment search window in ms
+    crossfade_ms: int = 16         # SOLA crossfade duration in ms
+    sola_search_ms: int = 12       # SOLA phase alignment search window in ms
     gate_db: float = -45.0         # Silence skip gate (saves GPU when not speaking)
-    fcpe_threshold: float = 0.28   # Voicing threshold
+    fcpe_threshold: float = 0.25   # Voicing threshold
 
 
 def _local_average_cents(sal: np.ndarray, cents: np.ndarray, width: int = 4) -> np.ndarray:
@@ -84,28 +79,24 @@ class RVCOnnxEngine:
         self._warmup()
 
     def _setup_buffers(self) -> None:
-        # 16 kHz internal analysis rates; 48 kHz external I/O rate
-        self.block_16k = int(round(self.cfg.block_ms * 16))
-        self.ctx_16k = int(round(self.cfg.context_ms * 16))
-        self.pad_16k = 1600  # 100 ms trailing pad for clean edge frames
-        self.total_16k = self.ctx_16k + self.block_16k + self.pad_16k
-
         self.block_48k = int(round(self.cfg.block_ms * 48))
+        self.ctx_48k = int(round(self.cfg.context_ms * 48))
         self.cf_48k = int(round(self.cfg.crossfade_ms * 48))
         self.sola_48k = int(round(self.cfg.sola_search_ms * 48))
+
         self.fade_in = np.sin(np.linspace(0.0, np.pi / 2.0, self.cf_48k, dtype=np.float32)) ** 2
         self.fade_out = 1.0 - self.fade_in
 
-        self._ring_16k = np.zeros(self.ctx_16k + self.block_16k, dtype=np.float32)
-        self._pending_16k = np.zeros(0, dtype=np.float32)
+        # Contiguous 48 kHz rolling ring buffer eliminates per-10ms resampling edge clicks
+        self._ring_48k = np.zeros(self.ctx_48k + self.block_48k, dtype=np.float32)
+        self._pending_48k = np.zeros(0, dtype=np.float32)
         self._sola_tail = np.zeros(self.cf_48k, dtype=np.float32)
         self._out_fifo = np.zeros(0, dtype=np.float32)
         self._silence_blocks = 0
         self.last_infer_ms = 0.0
 
     def _warmup(self) -> None:
-        """Warm up DirectML shader compilation so first spoken words have no stall."""
-        dummy = np.zeros(self.ctx_16k + self.block_16k, dtype=np.float32)
+        dummy = np.zeros((self.ctx_48k + self.block_48k) // 3, dtype=np.float32)
         try:
             self._infer_window(dummy)
         except Exception:
@@ -113,13 +104,15 @@ class RVCOnnxEngine:
 
     def reset(self) -> None:
         with self._lock:
-            self._ring_16k.fill(0.0)
-            self._pending_16k = np.zeros(0, dtype=np.float32)
+            self._ring_48k.fill(0.0)
+            self._pending_48k = np.zeros(0, dtype=np.float32)
             self._sola_tail.fill(0.0)
             self._out_fifo = np.zeros(0, dtype=np.float32)
             self._silence_blocks = 0
 
-    def update_config(self, pitch_shift: float | None = None, block_ms: int | None = None, gate_db: float | None = None) -> None:
+    def update_config(
+        self, pitch_shift: float | None = None, block_ms: int | None = None, gate_db: float | None = None
+    ) -> None:
         with self._lock:
             if pitch_shift is not None:
                 self.cfg.pitch_shift = float(pitch_shift)
@@ -148,13 +141,8 @@ class RVCOnnxEngine:
         return pitch, pitchf
 
     def _infer_window(self, audio_16k: np.ndarray) -> np.ndarray:
-        """Run ContentVec + FCPE + RVC ONNX on a 16 kHz buffer and return 48 kHz audio."""
-        # ContentVec feature extraction (50 Hz frames)
-        wav_norm = audio_16k
-        feats = self.cv_sess.run(None, {self.cv_in: wav_norm[None, :]})[0]
-        # Upsample 2x along time axis to 100 Hz (10 ms hop)
+        feats = self.cv_sess.run(None, {self.cv_in: audio_16k[None, :]})[0]
         feats_2x = np.repeat(feats, 2, axis=1)
-
         pitch, pitchf = self._extract_pitch(audio_16k)
 
         t_len = min(feats_2x.shape[1], len(pitch))
@@ -177,22 +165,19 @@ class RVCOnnxEngine:
         )[0]
         audio_out = np.asarray(out, dtype=np.float32).reshape(-1)
 
-        # Resample from model_sr (e.g., 40 kHz) to 48 kHz
         if self.model_sr == 40000:
             audio_out = signal.resample_poly(audio_out, 6, 5).astype(np.float32)
         elif self.model_sr != 48000:
             g = np.gcd(48000, self.model_sr)
             audio_out = signal.resample_poly(audio_out, 48000 // g, self.model_sr // g).astype(np.float32)
-        return np.clip(audio_out, -0.98, 0.98)
+        return (0.94 * np.tanh(audio_out / 0.94)).astype(np.float32)
 
     def _sola_append(self, synth_48k: np.ndarray) -> np.ndarray:
-        """Align new synthesized block with previous tail using SOLA cross-correlation."""
         need = self.block_48k + self.cf_48k + self.sola_48k
         if len(synth_48k) < need:
             synth_48k = np.pad(synth_48k, (max(0, need - len(synth_48k)), 0))
         seg = synth_48k[-need:]
 
-        # Find lag in [0, sola_48k] maximizing correlation between _sola_tail and seg[lag : lag+cf_48k]
         best_lag = 0
         if np.max(np.abs(self._sola_tail)) > 1e-4:
             corr = signal.correlate(seg[: self.cf_48k + self.sola_48k], self._sola_tail, mode="valid")
@@ -209,39 +194,36 @@ class RVCOnnxEngine:
         return np.concatenate([head, body]).astype(np.float32)
 
     def process(self, audio_48k: np.ndarray) -> np.ndarray:
-        """Accept 48 kHz mono float32 chunk and return same-length 48 kHz converted audio."""
         n = len(audio_48k)
         if n == 0:
             return audio_48k
 
         with self._lock:
-            audio_16k = signal.resample_poly(audio_48k, 1, 3).astype(np.float32)
-            self._pending_16k = np.concatenate([self._pending_16k, audio_16k])
+            self._pending_48k = np.concatenate([self._pending_48k, audio_48k])
 
-            while len(self._pending_16k) >= self.block_16k:
-                new_block = self._pending_16k[: self.block_16k]
-                self._pending_16k = self._pending_16k[self.block_16k :]
+            while len(self._pending_48k) >= self.block_48k:
+                new_block_48k = self._pending_48k[: self.block_48k]
+                self._pending_48k = self._pending_48k[self.block_48k :]
 
-                # Shift 16 kHz context ring buffer
-                self._ring_16k[: -self.block_16k] = self._ring_16k[self.block_16k :]
-                self._ring_16k[-self.block_16k :] = new_block
+                self._ring_48k[: -self.block_48k] = self._ring_48k[self.block_48k :]
+                self._ring_48k[-self.block_48k :] = new_block_48k
 
-                # Check RMS over active block + short tail to skip GPU on silence
-                rms_db = 20.0 * float(np.log10(np.sqrt(np.mean(new_block * new_block) + 1e-12) + 1e-9))
+                rms_db = 20.0 * float(np.log10(np.sqrt(np.mean(new_block_48k * new_block_48k) + 1e-12) + 1e-9))
                 if rms_db < self.cfg.gate_db:
                     self._silence_blocks += 1
                 else:
                     self._silence_blocks = 0
 
                 if self._silence_blocks > 2:
-                    # Smoothly decay SOLA tail to silence, skip neural inference
                     silence_blk = np.zeros(self.block_48k, dtype=np.float32)
                     silence_blk[: self.cf_48k] = self._sola_tail * self.fade_out
                     self._sola_tail.fill(0.0)
                     self._out_fifo = np.concatenate([self._out_fifo, silence_blk])
                 else:
                     t0 = time.perf_counter()
-                    synth_48k = self._infer_window(self._ring_16k)
+                    # Downsample full contiguous 48kHz window once per inference (zero edge clicks)
+                    audio_16k = signal.resample_poly(self._ring_48k, 1, 3).astype(np.float32)
+                    synth_48k = self._infer_window(audio_16k)
                     self.last_infer_ms = (time.perf_counter() - t0) * 1000.0
                     out_blk = self._sola_append(synth_48k)
                     self._out_fifo = np.concatenate([self._out_fifo, out_blk])

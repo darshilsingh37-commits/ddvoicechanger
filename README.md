@@ -9,7 +9,7 @@ Ultra-lightweight real-time voice changer built for **Windows 11**, combining an
 4. **Clean Mic (Bypass + Gate)** — Clean passthrough with background noise gate.
 
 ## Quick Start (Pre-configured Local Folder)
-1. Double-click `run_voice_changer.bat` (or run `.venv\Scripts\python.exe -m src.app`).
+1. Double-click `run_voice_changer.bat` (or run `.venv\Scripts\python.exe -m src.server`).
 2. **First-time Call Routing Setup (VB-Audio Virtual Cable):**
    - If the amber banner appears at the top of the app, click **Install VB-Cable** (runs `drivers\vbcable\VBCABLE_Setup_x64.exe` as Administrator), click **Install Driver**, and reboot Windows.
    - In VoxForge, verify **Call Output** is set to `CABLE Input (VB-Audio Virtual Cable)` and click **Start Voice Changer**.

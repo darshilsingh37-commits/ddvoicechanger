@@ -1,0 +1,621 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>ddvoicechanger — Real-Time Voice Studio</title>
+  <style>
+    :root {
+      --bg: #080b12;
+      --surface: #111827;
+      --surface-2: #172033;
+      --border: rgba(255, 255, 255, 0.08);
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+      --accent: #3b82f6;
+      --accent-glow: rgba(59, 130, 246, 0.35);
+      --purple: #8b5cf6;
+      --green: #22c55e;
+      --red: #ef4444;
+      --amber: #f59e0b;
+    }
+    * { box-sizing: border-box; user-select: none; }
+    html, body {
+      margin: 0; padding: 0;
+      background: radial-gradient(circle at top right, #141c2f, var(--bg) 55%);
+      color: var(--text);
+      font-family: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+      height: 100%;
+      overflow-x: hidden;
+    }
+    .app {
+      max-width: 960px;
+      margin: 0 auto;
+      padding: 18px 20px 22px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+    /* Header */
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: rgba(17, 24, 39, 0.78);
+      backdrop-filter: blur(14px);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 14px 18px;
+      gap: 12px;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .logo {
+      width: 40px; height: 40px; border-radius: 12px;
+      background: linear-gradient(135deg, var(--accent), var(--purple));
+      display: grid; place-items: center;
+      font-weight: 800; font-size: 16px; letter-spacing: -0.5px;
+      box-shadow: 0 6px 20px rgba(99, 102, 241, 0.35);
+    }
+    .brand h1 { margin: 0; font-size: 18px; font-weight: 700; letter-spacing: -0.2px; }
+    .status-row { display: flex; align-items: center; gap: 8px; margin-top: 3px; font-size: 12px; color: var(--muted); }
+    .dot {
+      width: 8px; height: 8px; border-radius: 50%; background: #64748b;
+      transition: all 0.25s ease;
+    }
+    .dot.live { background: var(--green); box-shadow: 0 0 10px var(--green); }
+    .header-right { display: flex; align-items: center; gap: 12px; }
+    .pill {
+      padding: 6px 11px; border-radius: 999px;
+      background: rgba(255,255,255,0.05); border: 1px solid var(--border);
+      font-size: 12px; color: #cbd5e1; font-variant-numeric: tabular-nums;
+    }
+    .btn-power {
+      border: none; cursor: pointer;
+      padding: 11px 22px; border-radius: 12px;
+      font-size: 14px; font-weight: 700; color: #fff;
+      background: linear-gradient(135deg, #16a34a, #22c55e);
+      box-shadow: 0 6px 20px rgba(34, 197, 94, 0.28);
+      transition: transform 0.12s ease, filter 0.15s ease, box-shadow 0.2s ease;
+    }
+    .btn-power:hover { filter: brightness(1.08); transform: translateY(-1px); }
+    .btn-power:active { transform: scale(0.98); }
+    .btn-power.running {
+      background: linear-gradient(135deg, #dc2626, #ef4444);
+      box-shadow: 0 6px 20px rgba(239, 68, 68, 0.32);
+    }
+    /* Alert banners */
+    .alert {
+      display: none;
+      align-items: center; justify-content: space-between; gap: 12px;
+      padding: 11px 16px; border-radius: 12px;
+      background: rgba(245, 158, 11, 0.12);
+      border: 1px solid rgba(245, 158, 11, 0.4);
+      color: #fde68a; font-size: 13px;
+    }
+    .alert.danger {
+      background: rgba(239, 68, 68, 0.12);
+      border-color: rgba(239, 68, 68, 0.45);
+      color: #fecaca;
+    }
+    .alert.show { display: flex; }
+    .btn-sm {
+      border: none; cursor: pointer; border-radius: 9px;
+      padding: 8px 14px; font-size: 12px; font-weight: 600;
+      background: rgba(255,255,255,0.12); color: #fff;
+      white-space: nowrap; transition: background 0.15s;
+    }
+    .btn-sm:hover { background: rgba(255,255,255,0.2); }
+    .btn-sm.amber { background: #d97706; }
+    .btn-sm.amber:hover { background: #b45309; }
+    /* Tabs */
+    .tabs { display: flex; gap: 6px; }
+    .tab-btn {
+      border: 1px solid var(--border); cursor: pointer;
+      background: rgba(17,24,39,0.55); color: var(--muted);
+      padding: 8px 16px; border-radius: 10px; font-size: 13px; font-weight: 600;
+      transition: all 0.15s ease;
+    }
+    .tab-btn.active {
+      background: var(--surface-2); color: var(--text); border-color: rgba(59,130,246,0.45);
+    }
+    .tab-panel { display: none; flex-direction: column; gap: 14px; }
+    .tab-panel.active { display: flex; }
+    /* Voice Cards */
+    .voices-grid {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px;
+    }
+    .voice-card {
+      position: relative; cursor: pointer; text-align: left;
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 14px; padding: 14px;
+      color: var(--text); transition: all 0.16s ease;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .voice-card:hover { transform: translateY(-2px); border-color: rgba(255,255,255,0.22); background: var(--surface-2); }
+    .voice-card.active {
+      border-color: var(--accent);
+      background: linear-gradient(160deg, rgba(59,130,246,0.18), rgba(17,24,39,0.95));
+      box-shadow: 0 0 0 1px var(--accent), 0 10px 26px rgba(59,130,246,0.18);
+    }
+    .voice-card.active.ai {
+      border-color: var(--purple);
+      background: linear-gradient(160deg, rgba(139,92,246,0.22), rgba(17,24,39,0.95));
+      box-shadow: 0 0 0 1px var(--purple), 0 10px 26px rgba(139,92,246,0.22);
+    }
+    .v-badge {
+      align-self: flex-start;
+      font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.4px;
+      padding: 3px 8px; border-radius: 999px;
+      background: rgba(59,130,246,0.16); color: #93c5fd;
+    }
+    .voice-card.ai .v-badge { background: rgba(139,92,246,0.2); color: #ddd6fe; }
+    .voice-card.neutral .v-badge { background: rgba(148,163,184,0.16); color: #cbd5e1; }
+    .v-title { font-size: 14px; font-weight: 700; }
+    .v-desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+    /* Middle 2-column grid */
+    .mid-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 14px; }
+    .card {
+      background: rgba(17, 24, 39, 0.85);
+      border: 1px solid var(--border);
+      border-radius: 14px; padding: 16px;
+      display: flex; flex-direction: column; gap: 13px;
+    }
+    .card-title { font-size: 12px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); }
+    /* Sliders */
+    .slider-row { display: grid; grid-template-columns: 115px 1fr 56px; align-items: center; gap: 12px; font-size: 13px; }
+    .slider-val { text-align: right; font-variant-numeric: tabular-nums; color: #cbd5e1; font-weight: 600; font-size: 12.5px; }
+    input[type=range] {
+      -webkit-appearance: none; width: 100%; height: 6px;
+      border-radius: 999px; background: #1e293b; outline: none;
+    }
+    input[type=range]::-webkit-slider-thumb {
+      -webkit-appearance: none; width: 16px; height: 16px; border-radius: 50%;
+      background: var(--accent); cursor: pointer;
+      box-shadow: 0 0 10px var(--accent-glow);
+      transition: transform 0.1s;
+    }
+    input[type=range]::-webkit-slider-thumb:hover { transform: scale(1.15); }
+    input[type=range]:disabled { opacity: 0.35; }
+    .chunk-pills { display: flex; gap: 6px; flex-wrap: wrap; }
+    .chunk-pill {
+      border: 1px solid var(--border); background: #0f172a; color: var(--muted);
+      padding: 5px 10px; border-radius: 8px; font-size: 12px; font-weight: 600; cursor: pointer;
+    }
+    .chunk-pill.active { background: var(--purple); color: #fff; border-color: transparent; }
+    /* Visualizer */
+    canvas#viz {
+      width: 100%; height: 76px; border-radius: 10px;
+      background: rgba(9, 13, 22, 0.85); border: 1px solid rgba(255,255,255,0.05);
+    }
+    .vu-group { display: flex; flex-direction: column; gap: 8px; }
+    .vu-row { display: grid; grid-template-columns: 64px 1fr 48px; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
+    .vu-track { height: 8px; border-radius: 999px; background: #0f172a; overflow: hidden; }
+    .vu-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #3b82f6, #60a5fa); transition: width 0.05s linear; }
+    .vu-fill.out { background: linear-gradient(90deg, #16a34a, #4ade80); }
+    /* Routing */
+    .routing-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
+    .field { display: flex; flex-direction: column; gap: 6px; }
+    .field label { font-size: 12px; color: var(--muted); font-weight: 600; }
+    select {
+      width: 100%; padding: 9px 10px; border-radius: 10px;
+      background: #0f172a; color: var(--text);
+      border: 1px solid var(--border); font-size: 12.5px; outline: none;
+    }
+    select:focus { border-color: var(--accent); }
+    .routing-footer { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px; }
+    .switch-lbl { display: flex; align-items: center; gap: 9px; font-size: 13px; cursor: pointer; }
+    .switch-lbl input { accent-color: var(--accent); width: 16px; height: 16px; cursor: pointer; }
+    /* Setup Guide */
+    .guide-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+    .guide-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 12px; padding: 14px; font-size: 13px; line-height: 1.5; color: #cbd5e1;
+    }
+    .guide-card h3 { margin: 0 0 6px; font-size: 14px; color: #fff; }
+    code { background: rgba(255,255,255,0.08); padding: 2px 6px; border-radius: 5px; font-size: 12px; color: #93c5fd; }
+    @media (max-width: 780px) {
+      .voices-grid, .mid-grid, .routing-grid, .guide-grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <div class="logo">DD</div>
+        <div>
+          <h1>ddvoicechanger</h1>
+          <div class="status-row">
+            <span id="statusDot" class="dot"></span>
+            <span id="statusText">Stopped · Ready</span>
+            <span>·</span>
+            <span id="aiBadge">AI: Warming up...</span>
+          </div>
+        </div>
+      </div>
+      <div class="header-right">
+        <div id="latencyPill" class="pill">Latency: -- ms</div>
+        <button id="powerBtn" class="btn-power">▶ Start Voice Changer</button>
+      </div>
+    </header>
+
+    <div id="speakerAlert" class="alert danger">
+      <div>
+        <strong>Speaker Fix Needed:</strong> Windows Default Playback is currently set to <code id="defOutName">CABLE Input</code>, so you won't hear people on calls!
+      </div>
+      <button id="fixSpeakersBtn" class="btn-sm amber">Fix Speaker Output Now</button>
+    </div>
+
+    <div id="vbcableAlert" class="alert">
+      <div>
+        <strong>Virtual Mic Missing:</strong> Install VB-Audio Virtual Cable once so Discord / WhatsApp / Telegram can select <code>CABLE Output</code>.
+      </div>
+      <button id="installVcBtn" class="btn-sm amber">Install VB-Cable</button>
+    </div>
+
+    <div class="tabs">
+      <button class="tab-btn active" data-tab="studio">Voice Studio</button>
+      <button class="tab-btn" data-tab="guide">Call Setup (Discord · WhatsApp · Telegram · Phone)</button>
+    </div>
+
+    <section id="tab-studio" class="tab-panel active">
+      <div class="voices-grid">
+        <button class="voice-card ai" data-mode="indian_female">
+          <span class="v-badge">AI · DirectML</span>
+          <div class="v-title">Indian Female</div>
+          <div class="v-desc">Neural RVC v2 voice accelerated on Intel Arc GPU</div>
+        </button>
+        <button class="voice-card active" data-mode="deep_bass">
+          <span class="v-badge">DSP · &lt;15ms</span>
+          <div class="v-title">Deep Bass Male</div>
+          <div class="v-desc">Zero-garble WSOLA baritone depth + chest warmth</div>
+        </button>
+        <button class="voice-card" data-mode="broadcast">
+          <span class="v-badge">DSP · &lt;10ms</span>
+          <div class="v-title">Broadcast Studio</div>
+          <div class="v-desc">Crisp podcast clarity, proximity bass &amp; compressor</div>
+        </button>
+        <button class="voice-card neutral" data-mode="bypass">
+          <span class="v-badge">Bypass</span>
+          <div class="v-title">Clean Mic</div>
+          <div class="v-desc">Natural voice passthrough with background noise gate</div>
+        </button>
+      </div>
+
+      <div class="mid-grid">
+        <div class="card">
+          <div class="card-title">Voice Tuning</div>
+          <div class="slider-row">
+            <span>Pitch Shift</span>
+            <input id="pitchSlider" type="range" min="-12" max="16" step="0.5" value="-3.4" />
+            <span id="pitchVal" class="slider-val">-3.4 st</span>
+          </div>
+          <div class="slider-row">
+            <span>Formant / Tilt</span>
+            <input id="formantSlider" type="range" min="-6" max="6" step="0.5" value="-2.5" />
+            <span id="formantVal" class="slider-val">-2.5 st</span>
+          </div>
+          <div class="slider-row">
+            <span>Noise Gate</span>
+            <input id="gateSlider" type="range" min="-60" max="-25" step="1" value="-46" />
+            <span id="gateVal" class="slider-val">-46 dB</span>
+          </div>
+          <div class="slider-row">
+            <span>AI Chunk</span>
+            <div class="chunk-pills" id="chunkPills">
+              <button class="chunk-pill" data-ms="120">120 ms</button>
+              <button class="chunk-pill active" data-ms="160">160 ms</button>
+              <button class="chunk-pill" data-ms="200">200 ms</button>
+              <button class="chunk-pill" data-ms="240">240 ms</button>
+            </div>
+            <span class="slider-val"></span>
+          </div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Live Audio Monitor</div>
+          <canvas id="viz" width="400" height="76"></canvas>
+          <div class="vu-group">
+            <div class="vu-row">
+              <span>Mic In</span>
+              <div class="vu-track"><div id="inVu" class="vu-fill"></div></div>
+              <span id="inDb" class="slider-val">-60 dB</span>
+            </div>
+            <div class="vu-row">
+              <span>Voice Out</span>
+              <div class="vu-track"><div id="outVu" class="vu-fill out"></div></div>
+              <span id="outDb" class="slider-val">-60 dB</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-title">Audio Device Routing (Feedback-Loop Protected)</div>
+        <div class="routing-grid">
+          <div class="field">
+            <label for="inSelect">Input Microphone (Your Real Mic)</label>
+            <select id="inSelect"></select>
+          </div>
+          <div class="field">
+            <label for="outSelect">Call Output (Send to Virtual Mic)</label>
+            <select id="outSelect"></select>
+          </div>
+          <div class="field">
+            <label for="monSelect">Monitor Headphones / Speakers</label>
+            <select id="monSelect"></select>
+          </div>
+        </div>
+        <div class="routing-footer">
+          <label class="switch-lbl">
+            <input id="monitorCheck" type="checkbox" />
+            <span>Hear Myself (Use headphones so mic doesn't pick up speakers)</span>
+          </label>
+          <button id="refreshBtn" class="btn-sm">↻ Refresh Devices</button>
+        </div>
+      </div>
+    </section>
+
+    <section id="tab-guide" class="tab-panel">
+      <div class="guide-grid">
+        <div class="guide-card">
+          <h3>1. Discord</h3>
+          User Settings → <b>Voice &amp; Video</b> → Input Device: <code>CABLE Output (VB-Audio Virtual Cable)</code>.<br/>
+          Output Device: your <code>Speakers / Headphones</code> (never CABLE Input).<br/>
+          Turn <b>OFF</b> Krisp Noise Suppression, Echo Cancellation, and Auto Gain Control.
+        </div>
+        <div class="guide-card">
+          <h3>2. WhatsApp Desktop</h3>
+          Settings → <b>Video &amp; Voice</b> → Microphone: <code>CABLE Output (VB-Audio Virtual Cable)</code>.<br/>
+          Speakers: your <code>Speakers / Headphones</code>.
+        </div>
+        <div class="guide-card">
+          <h3>3. Telegram Desktop</h3>
+          Settings → <b>Advanced</b> → Call Settings (or Speakers &amp; Microphone) → Microphone: <code>CABLE Output</code>.<br/>
+          Speakers: your <code>Speakers / Headphones</code>.
+        </div>
+        <div class="guide-card">
+          <h3>4. Phone Calls (Windows Phone Link)</h3>
+          Connect your phone via Bluetooth in <b>Microsoft Phone Link</b>.<br/>
+          In Windows Sound Settings, keep Output as your <code>Speakers / Headphones</code>, and set Input to <code>CABLE Output</code> while calling.
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <script>
+    const $ = (s) => document.querySelector(s);
+    const $$ = (s) => [...document.querySelectorAll(s)];
+
+    let state = null;
+    let spectrumTarget = new Array(24).fill(0);
+    let spectrumSmooth = new Array(24).fill(0);
+
+    // Tabs
+    $$(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        $$(".tab-btn").forEach((b) => b.classList.remove("active"));
+        $$(".tab-panel").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        $("#tab-" + btn.dataset.tab).classList.add("active");
+      });
+    });
+
+    async function api(url, method = "GET", body = null) {
+      const opts = { method, headers: { "Content-Type": "application/json" } };
+      if (body !== null) opts.body = JSON.stringify(body);
+      const res = await fetch(url, opts);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.detail || "Request failed");
+      return data;
+    }
+
+    function renderState(s) {
+      state = s;
+      $("#speakerAlert").classList.toggle("show", !!s.default_output_is_virtual);
+      $("#defOutName").textContent = s.default_output_name || "CABLE Input";
+      $("#vbcableAlert").classList.toggle("show", !s.vbcable_installed);
+
+      updateRunningUI(s.running);
+      updateModeUI(s.mode, s.pitch, s.formant, s.gate_db, s.block_ms);
+      updateAiBadge(s.rvc_status, s.rvc_provider);
+
+      const inSel = $("#inSelect");
+      const outSel = $("#outSelect");
+      const monSel = $("#monSelect");
+      inSel.innerHTML = s.inputs.map((d) => `<option value="${d.index}">${d.name}</option>`).join("");
+      outSel.innerHTML = s.outputs.map((d) => `<option value="${d.index}">${d.name}</option>`).join("");
+      monSel.innerHTML = s.outputs.map((d) => `<option value="${d.index}">${d.name}</option>`).join("");
+      if (s.input_idx != null) inSel.value = String(s.input_idx);
+      if (s.output_idx != null) outSel.value = String(s.output_idx);
+      if (s.monitor_idx != null) monSel.value = String(s.monitor_idx);
+      $("#monitorCheck").checked = !!s.monitor_enabled;
+    }
+
+    function updateRunningUI(running) {
+      const btn = $("#powerBtn");
+      const dot = $("#statusDot");
+      const txt = $("#statusText");
+      btn.classList.toggle("running", running);
+      btn.textContent = running ? "■ Stop Voice Changer" : "▶ Start Voice Changer";
+      dot.classList.toggle("live", running);
+      txt.textContent = running ? "Live · Transforming Voice" : "Stopped · Ready";
+    }
+
+    function updateModeUI(mode, pitch, formant, gateDb, blockMs) {
+      $$(".voice-card").forEach((c) => c.classList.toggle("active", c.dataset.mode === mode));
+      $("#pitchSlider").value = pitch;
+      $("#pitchVal").textContent = `${pitch >= 0 ? "+" : ""}${Number(pitch).toFixed(1)} st`;
+      $("#formantSlider").value = formant;
+      $("#formantSlider").disabled = mode === "indian_female";
+      $("#formantVal").textContent = `${formant >= 0 ? "+" : ""}${Number(formant).toFixed(1)} st`;
+      $("#gateSlider").value = gateDb;
+      $("#gateVal").textContent = `${Math.round(gateDb)} dB`;
+      $$(".chunk-pill").forEach((p) => p.classList.toggle("active", Number(p.dataset.ms) === Number(blockMs)));
+    }
+
+    function updateAiBadge(status, provider) {
+      const el = $("#aiBadge");
+      if (status === "ready") {
+        el.textContent = `AI Ready (${provider || "DirectML"})`;
+        el.style.color = "#86efac";
+      } else if (status === "error") {
+        el.textContent = "AI Model Error";
+        el.style.color = "#fca5a5";
+      } else {
+        el.textContent = "AI: Warming up DirectML...";
+        el.style.color = "#a5b4fc";
+      }
+    }
+
+    // Voice selection
+    $$(".voice-card").forEach((card) => {
+      card.addEventListener("click", async () => {
+        try {
+          const res = await api("/api/mode", "POST", { mode: card.dataset.mode });
+          updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 160);
+        } catch (err) {
+          alert(err.message);
+        }
+      });
+    });
+
+    // Debounced slider updates for buttery UI
+    let paramTimer = null;
+    function pushParams(payload) {
+      clearTimeout(paramTimer);
+      paramTimer = setTimeout(() => api("/api/params", "POST", payload).catch(() => {}), 25);
+    }
+
+    $("#pitchSlider").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("#pitchVal").textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} st`;
+      pushParams({ pitch: v });
+    });
+    $("#formantSlider").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("#formantVal").textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} st`;
+      pushParams({ formant: v });
+    });
+    $("#gateSlider").addEventListener("input", (e) => {
+      const v = parseFloat(e.target.value);
+      $("#gateVal").textContent = `${Math.round(v)} dB`;
+      pushParams({ gate_db: v });
+    });
+    $$(".chunk-pill").forEach((p) => {
+      p.addEventListener("click", () => {
+        $$(".chunk-pill").forEach((x) => x.classList.remove("active"));
+        p.classList.add("active");
+        pushParams({ block_ms: Number(p.dataset.ms) });
+      });
+    });
+    $("#monitorCheck").addEventListener("change", (e) => {
+      pushParams({ monitor_enabled: e.target.checked });
+    });
+
+    // Power toggle
+    $("#powerBtn").addEventListener("click", async () => {
+      try {
+        if (state?.running) {
+          await api("/api/stop", "POST");
+          state.running = false;
+          updateRunningUI(false);
+        } else {
+          await api("/api/start", "POST", {
+            input_idx: Number($("#inSelect").value),
+            output_idx: Number($("#outSelect").value),
+            monitor_idx: Number($("#monSelect").value),
+            monitor_enabled: $("#monitorCheck").checked,
+          });
+          state.running = true;
+          updateRunningUI(true);
+        }
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
+    $("#fixSpeakersBtn").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/fix-speakers", "POST");
+        $("#speakerAlert").classList.toggle("show", !!res.default_output_is_virtual);
+        if (res.restored_to) alert(`Restored Windows speaker output to: ${res.restored_to}`);
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
+    $("#installVcBtn").addEventListener("click", async () => {
+      try {
+        await api("/api/install-vbcable", "POST");
+        alert("VB-Cable setup launched. Click 'Install Driver', reboot Windows, then click Refresh Devices.");
+      } catch (err) {
+        alert(err.message);
+      }
+    });
+
+    $("#refreshBtn").addEventListener("click", async () => {
+      const s = await api("/api/refresh-devices", "POST");
+      renderState(s);
+    });
+
+    // 60 FPS Canvas visualizer
+    const canvas = $("#viz");
+    const ctx = canvas.getContext("2d");
+    function drawViz() {
+      const w = canvas.width;
+      const h = canvas.height;
+      ctx.clearRect(0, 0, w, h);
+      const count = spectrumSmooth.length;
+      const barW = (w - 24) / count;
+      for (let i = 0; i < count; i++) {
+        spectrumSmooth[i] += (spectrumTarget[i] - spectrumSmooth[i]) * 0.35;
+        const val = Math.max(0.04, spectrumSmooth[i]);
+        const bh = val * (h - 16);
+        const x = 12 + i * barW + 2;
+        const y = h - 8 - bh;
+        const grad = ctx.createLinearGradient(0, y, 0, h - 8);
+        grad.addColorStop(0, "#8b5cf6");
+        grad.addColorStop(1, "#3b82f6");
+        ctx.fillStyle = grad;
+        ctx.beginPath();
+        ctx.roundRect(x, y, Math.max(4, barW - 4), bh, 4);
+        ctx.fill();
+      }
+      requestAnimationFrame(drawViz);
+    }
+    requestAnimationFrame(drawViz);
+
+    // WebSocket telemetry
+    function connectWS() {
+      const proto = location.protocol === "https:" ? "wss:" : "ws:";
+      const ws = new WebSocket(`${proto}//${location.host}/ws/telemetry`);
+      ws.onmessage = (ev) => {
+        const d = JSON.parse(ev.data);
+        if (state && state.running !== d.running) {
+          state.running = d.running;
+          updateRunningUI(d.running);
+        }
+        updateAiBadge(d.rvc_status, d.rvc_provider);
+        const inPct = Math.max(0, Math.min(100, ((d.in_db + 60) / 60) * 100));
+        const outPct = Math.max(0, Math.min(100, ((d.out_db + 60) / 60) * 100));
+        $("#inVu").style.width = `${inPct}%`;
+        $("#outVu").style.width = `${outPct}%`;
+        $("#inDb").textContent = `${Math.round(d.in_db)} dB`;
+        $("#outDb").textContent = `${Math.round(d.out_db)} dB`;
+        $("#latencyPill").textContent = d.running
+          ? `Proc: ${d.proc_ms.toFixed(1)} ms / ${d.block_ms} ms`
+          : "Latency: -- ms";
+        spectrumTarget = d.spectrum || spectrumTarget;
+      };
+      ws.onclose = () => setTimeout(connectWS, 1000);
+    }
+
+    (async () => {
+      const s = await api("/api/state");
+      renderState(s);
+      connectWS();
+    })();
+  </script>
+</body>
+</html>
