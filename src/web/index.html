@@ -138,7 +138,7 @@
     .tab-panel.active { display: flex; }
     /* Voice Cards */
     .voices-grid {
-      display: grid; grid-template-columns: repeat(5, 1fr); gap: 9px;
+      display: grid; grid-template-columns: repeat(3, 1fr); gap: 9px;
     }
     .voice-card {
       position: relative; cursor: pointer; text-align: left;
@@ -171,6 +171,12 @@
       box-shadow: 0 0 0 1px #ec4899, 0 10px 26px rgba(236,72,153,0.2);
     }
     .voice-card.ai .v-badge { background: rgba(139,92,246,0.2); color: #ddd6fe; }
+    .voice-card.genz .v-badge { background: rgba(244,63,94,0.2); color: #fda4af; }
+    .voice-card.active.genz {
+      border-color: #f43f5e;
+      background: linear-gradient(160deg, rgba(244,63,94,0.22), rgba(17,24,39,0.95));
+      box-shadow: 0 0 0 1px #f43f5e, 0 10px 26px rgba(244,63,94,0.22);
+    }
     .voice-card.neutral .v-badge { background: rgba(148,163,184,0.16); color: #cbd5e1; }
     .v-title { font-size: 14px; font-weight: 700; }
     .v-desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
@@ -313,7 +319,12 @@
         <button class="voice-card ai" data-mode="indian_female_ai">
           <span class="v-badge">AI · DirectML</span>
           <div class="v-title">Indian Female AI</div>
-          <div class="v-desc">Natural neural RVC v2 voice on Intel Arc GPU</div>
+          <div class="v-desc">Natural neural RVC v2 voice (fast 200ms GPU lock)</div>
+        </button>
+        <button class="voice-card genz" data-mode="genz_cutie">
+          <span class="v-badge">AI · GenZ Cute</span>
+          <div class="v-title">GenZ Cutie</div>
+          <div class="v-desc">Bright bubbly young Indian girl tone (+12.5 st)</div>
         </button>
         <button class="voice-card neutral" data-mode="bypass">
           <span class="v-badge">Bypass</span>
@@ -347,8 +358,8 @@
             <span>AI Chunk</span>
             <div class="chunk-pills" id="chunkPills">
               <button class="chunk-pill" data-ms="120">120 ms</button>
-              <button class="chunk-pill active" data-ms="160">160 ms</button>
-              <button class="chunk-pill" data-ms="200">200 ms</button>
+              <button class="chunk-pill" data-ms="160">160 ms</button>
+              <button class="chunk-pill active" data-ms="200">200 ms</button>
               <button class="chunk-pill" data-ms="240">240 ms</button>
             </div>
             <span class="slider-val"></span>
@@ -511,7 +522,7 @@
       $("#pitchSlider").value = pitch;
       $("#pitchVal").textContent = `${pitch >= 0 ? "+" : ""}${Number(pitch).toFixed(1)} st`;
       $("#formantSlider").value = formant;
-      $("#formantSlider").disabled = mode === "indian_female_ai";
+      $("#formantSlider").disabled = mode === "indian_female_ai" || (mode === "genz_cutie" && state?.rvc_status === "ready");
       $("#formantVal").textContent = `${formant >= 0 ? "+" : ""}${Number(formant).toFixed(1)} st`;
       $("#gateSlider").value = gateDb;
       $("#gateVal").textContent = `${Math.round(gateDb)} dB`;
@@ -539,7 +550,7 @@
       card.addEventListener("click", async () => {
         try {
           const res = await api("/api/mode", "POST", { mode: card.dataset.mode });
-          updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 160);
+          updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
         } catch (err) {
           alert(err.message);
         }

@@ -80,8 +80,17 @@ def test_rvc_indian_female() -> None:
     assert np.all(np.isfinite(out))
     assert np.max(np.abs(out)) > 0.05
     avg_ms = sum(infer_times) / len(infer_times)
-    assert avg_ms < 160.0, f"AI inference slower than real-time: {avg_ms:.1f} ms"
-    print(f"[PASS] RVC 'indian_female' ({eng.active_provider}): avg infer {avg_ms:.1f} ms / 160 ms (RTF={avg_ms/160.0:.3f})")
+    blk_ms = float(eng.cfg.block_ms)
+    assert avg_ms < blk_ms, f"AI inference slower than real-time: {avg_ms:.1f} ms"
+    print(f"[PASS] RVC 'indian_female' ({eng.active_provider}): avg infer {avg_ms:.1f} ms / {int(blk_ms)} ms (RTF={avg_ms/blk_ms:.3f})")
+
+    eng.set_profile("genz_cutie")
+    gz_chunks = [eng.process(sig[i : i + 480]) for i in range(0, len(sig), 480)]
+    gz_out = np.concatenate(gz_chunks)
+    assert len(gz_out) == len(sig)
+    assert np.all(np.isfinite(gz_out))
+    assert np.max(np.abs(gz_out)) > 0.05
+    print(f"[PASS] RVC 'genz_cutie' ({eng.active_provider}): pitch={eng.cfg.pitch_shift} st, peak={np.max(np.abs(gz_out)):.3f}")
 
 
 def test_audio_devices() -> None:

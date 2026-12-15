@@ -33,13 +33,39 @@ F0_MEL_MAX = 1127.0 * np.log(1.0 + 1100.0 / 700.0)
 
 @dataclass
 class RVCConfig:
-    pitch_shift: float = 10.0      # Semitones (+8 to +11 for natural male->female, 0 for female->female)
-    block_ms: int = 160            # Processing chunk size in ms (120-240 ms)
-    context_ms: int = 800          # Past audio context in ms for ContentVec self-attention
+    pitch_shift: float = 10.0      # Semitones (+8 to +13 for male->female, 0 for female->female)
+    block_ms: int = 200            # Processing chunk size in ms (200 ms gives ~0.50 RTF headroom on DirectML)
+    infer_win_ms: int = 600        # Fixed ONNX window length (prevents DirectML shape recompilation slowdowns)
     crossfade_ms: int = 18         # SOLA crossfade duration in ms
     sola_search_ms: int = 14       # SOLA phase alignment search window in ms
     gate_db: float = -52.0         # Gentle silence skip threshold (preserves soft words)
     fcpe_threshold: float = 0.28   # Voicing threshold
+    profile: str = "indian_female"
+    f0_min: float = 130.0
+    f0_max: float = 360.0
+    post_gain: float = 1.12
+
+
+RVC_PROFILE_DEFAULTS: dict[str, dict] = {
+    "indian_female": {
+        "pitch_shift": 10.0,
+        "gate_db": -52.0,
+        "f0_min": 130.0,
+        "f0_max": 360.0,
+        "post_gain": 1.12,
+        "hpf": 85.0,
+        "eq": [(230.0, 2.2, 1.0), (4700.0, -3.2, 1.4), (8000.0, 1.6, 0.9)],
+    },
+    "genz_cutie": {
+        "pitch_shift": 12.5,
+        "gate_db": -54.0,
+        "f0_min": 175.0,
+        "f0_max": 430.0,
+        "post_gain": 1.08,
+        "hpf": 120.0,
+        "eq": [(250.0, -3.4, 0.9), (3100.0, 2.6, 1.0), (4700.0, -4.0, 1.4), (9200.0, 2.8, 0.9)],
+    },
+}
 
 
 def _local_average_cents(sal: np.ndarray, cents: np.ndarray, width: int = 4) -> np.ndarray:
@@ -79,6 +105,8 @@ class RVCOnnxEngine:
 
         opts = ort.SessionOptions()
         opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        opts.enable_mem_pattern = False
+        opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
         opts.intra_op_num_threads = 4
 
         providers = ["DmlExecutionProvider", "CPUExecutionProvider"]
@@ -93,27 +121,49 @@ class RVCOnnxEngine:
         self.rvc_is_half = "float16" in self.rvc_sess.get_inputs()[0].type
         self.active_provider = self.rvc_sess.get_providers()[0]
 
-        # Input high-pass (80 Hz) & Post-RVC vocal polish EQ (85 Hz HPF + warmth + de-harsh + air)
+        # Input high-pass (80 Hz) & Post-RVC profile EQ + headroom state
         self._in_hp_sos = signal.butter(2, 80.0, btype="highpass", fs=48000, output="sos")
         self._in_hp_zi = np.zeros((self._in_hp_sos.shape[0], 2), dtype=np.float64)
-
-        self._post_sos = np.vstack(
-            [
-                signal.butter(2, 85.0, btype="highpass", fs=48000, output="sos"),
-                _design_peaking_sos(230.0, 2.2, 1.0, 48000),   # Natural female chest warmth
-                _design_peaking_sos(4700.0, -3.2, 1.4, 48000), # Reduce HiFiGAN metallic buzz
-                _design_peaking_sos(8000.0, 1.6, 0.9, 48000),  # Crisp vocal air
-            ]
-        )
-        self._post_zi = np.zeros((self._post_sos.shape[0], 2), dtype=np.float64)
+        self._post_sos = np.zeros((0, 6), dtype=np.float64)
+        self._post_zi = np.zeros((0, 2), dtype=np.float64)
+        self._apply_profile_eq("indian_female")
         self._agc_gain = 1.0
 
         self._setup_buffers()
         self._warmup()
 
+    def _apply_profile_eq(self, profile: str) -> None:
+        spec = RVC_PROFILE_DEFAULTS.get(profile, RVC_PROFILE_DEFAULTS["indian_female"])
+        self._post_sos = np.vstack(
+            [
+                signal.butter(2, spec["hpf"], btype="highpass", fs=48000, output="sos"),
+                *(_design_peaking_sos(f, g, q, 48000) for f, g, q in spec["eq"]),
+            ]
+        )
+        self._post_zi = np.zeros((self._post_sos.shape[0], 2), dtype=np.float64)
+        self.cfg.profile = profile
+        self.cfg.f0_min = float(spec["f0_min"])
+        self.cfg.f0_max = float(spec["f0_max"])
+        self.cfg.post_gain = float(spec["post_gain"])
+
+    def set_profile(self, profile: str) -> None:
+        """Instant hot-switch between Indian Female AI and GenZ Cutie using shared warm DirectML sessions."""
+        spec = RVC_PROFILE_DEFAULTS.get(profile, RVC_PROFILE_DEFAULTS["indian_female"])
+        with self._lock:
+            self._apply_profile_eq(profile)
+            self.cfg.pitch_shift = float(spec["pitch_shift"])
+            self.cfg.gate_db = float(spec["gate_db"])
+            self._ring_48k.fill(0.0)
+            self._pending_48k = np.zeros(0, dtype=np.float32)
+            self._sola_tail.fill(0.0)
+            self._out_fifo = np.zeros(0, dtype=np.float32)
+            self._silence_blocks = 0
+            self._in_hp_zi.fill(0.0)
+            self._agc_gain = 1.0
+
     def _setup_buffers(self) -> None:
         self.block_48k = int(round(self.cfg.block_ms * 48))
-        self.ctx_48k = int(round(self.cfg.context_ms * 48))
+        self.infer_win_48k = int(round(self.cfg.infer_win_ms * 48))
         self.cf_48k = int(round(self.cfg.crossfade_ms * 48))
         self.sola_48k = int(round(self.cfg.sola_search_ms * 48))
 
@@ -124,7 +174,7 @@ class RVCOnnxEngine:
         self.fade_in = np.sin(np.linspace(0.0, np.pi / 2.0, self.cf_48k, dtype=np.float32)) ** 2
         self.fade_out = 1.0 - self.fade_in
 
-        self._ring_48k = np.zeros(self.ctx_48k + self.block_48k, dtype=np.float32)
+        self._ring_48k = np.zeros(self.infer_win_48k, dtype=np.float32)
         self._pending_48k = np.zeros(0, dtype=np.float32)
         self._sola_tail = np.zeros(self.cf_48k, dtype=np.float32)
         self._out_fifo = np.zeros(0, dtype=np.float32)
@@ -132,11 +182,13 @@ class RVCOnnxEngine:
         self.last_infer_ms = 0.0
 
     def _warmup(self) -> None:
-        dummy = np.zeros((self.ctx_48k + self.block_48k) // 3, dtype=np.float32)
-        try:
-            self._infer_window(dummy)
-        except Exception:
-            pass
+        # 3 warmups pre-compile all DirectML DX12 shaders at the exact fixed tensor shape
+        dummy = np.zeros(self.infer_win_48k // 3, dtype=np.float32)
+        for _ in range(3):
+            try:
+                self._infer_window(dummy)
+            except Exception:
+                break
 
     def reset(self) -> None:
         with self._lock:
@@ -187,7 +239,7 @@ class RVCOnnxEngine:
 
         # Soft clamp voiced F0 into natural speaking range to prevent harsh squeaks
         if self.cfg.pitch_shift >= 4.0:
-            f0 = np.where(f0 > 0.0, np.clip(f0, 130.0, 360.0), 0.0)
+            f0 = np.where(f0 > 0.0, np.clip(f0, self.cfg.f0_min, self.cfg.f0_max), 0.0)
         else:
             f0 = np.where(f0 > 0.0, np.clip(f0, 65.0, 480.0), 0.0)
 
@@ -315,4 +367,4 @@ class RVCOnnxEngine:
 
             # 2. Post-RVC studio warmth + de-harsh EQ + soft limiter
             y64, self._post_zi = signal.sosfilt(self._post_sos, y.astype(np.float64), zi=self._post_zi)
-            return (0.92 * np.tanh((y64.astype(np.float32) * 1.15) / 0.92)).astype(np.float32)
+            return (0.92 * np.tanh((y64.astype(np.float32) * self.cfg.post_gain) / 0.92)).astype(np.float32)

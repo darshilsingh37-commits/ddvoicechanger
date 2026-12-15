@@ -56,6 +56,7 @@ MODE_LABELS = {
     "deep_bass": "Deep Bass Male",
     "broadcast": "Broadcast Studio",
     "indian_female_ai": "Indian Female AI (RVC)",
+    "genz_cutie": "GenZ Cutie (Indian AI)",
     "bypass": "Clean Mic",
 }
 
@@ -74,7 +75,7 @@ class EngineState:
         self.pitch = DSP_PRESETS["deep_bass"].pitch_semitones
         self.formant = DSP_PRESETS["deep_bass"].formant_semitones
         self.gate_db = DSP_PRESETS["deep_bass"].gate_threshold_db
-        self.block_ms = 160
+        self.block_ms = 200
         self.monitor_enabled = False
         self.auto_switch_mic = True
         self.keep_in_background = True
@@ -162,8 +163,8 @@ class EngineState:
                 self.rvc = eng
                 self.rvc_provider = "Intel Arc DirectML" if "Dml" in eng.active_provider else eng.active_provider
                 self.rvc_status = "ready"
-                if self.mode == "indian_female_ai":
-                    self.apply_mode("indian_female_ai")
+                if self.mode in ("indian_female_ai", "genz_cutie"):
+                    self.apply_mode(self.mode)
             except Exception as exc:
                 self.rvc_error = str(exc)
                 self.rvc_status = "error"
@@ -175,22 +176,33 @@ class EngineState:
             raise ValueError(f"Unknown mode: {mode}")
         if mode == "indian_female_ai" and self.rvc is None:
             if self.rvc_status == "optional":
-                raise ValueError("Sweet Girl AI (RVC) models are not installed on this device.")
-            raise ValueError(self.rvc_error or "Sweet Girl AI (RVC) model is not ready yet.")
+                raise ValueError("Indian Female AI (RVC) models are not installed on this device.")
+            raise ValueError(self.rvc_error or "Indian Female AI (RVC) model is not ready yet.")
         self.mode = mode
         if mode == "indian_female":
+            self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-62.0)
             self.pitch = self.world_female.cfg.pitch_shift
             self.formant = self.world_female.cfg.formant_shift
             self.gate_db = self.world_female.cfg.gate_db
             self.world_female.reset()
             self.router.set_processor(self.world_female.process)
-        elif mode == "indian_female_ai":
-            assert self.rvc is not None
-            self.pitch = self.rvc.cfg.pitch_shift
-            self.gate_db = self.rvc.cfg.gate_db
-            self.block_ms = self.rvc.cfg.block_ms
-            self.rvc.reset()
-            self.router.set_processor(self.rvc.process)
+        elif mode in ("indian_female_ai", "genz_cutie"):
+            if self.rvc is not None:
+                profile = "genz_cutie" if mode == "genz_cutie" else "indian_female"
+                self.rvc.set_profile(profile)
+                self.pitch = self.rvc.cfg.pitch_shift
+                self.gate_db = self.rvc.cfg.gate_db
+                self.block_ms = self.rvc.cfg.block_ms
+                self.rvc.reset()
+                self.router.set_processor(self.rvc.process)
+            else:
+                # Friend-PC optional fallback for GenZ Cutie without RVC weights
+                self.world_female.update_config(pitch_shift=8.2, formant_shift=3.2, gate_db=-62.0)
+                self.pitch = self.world_female.cfg.pitch_shift
+                self.formant = self.world_female.cfg.formant_shift
+                self.gate_db = self.world_female.cfg.gate_db
+                self.world_female.reset()
+                self.router.set_processor(self.world_female.process)
         else:
             p = DSP_PRESETS[mode]
             self.pitch = p.pitch_semitones
@@ -228,9 +240,10 @@ class EngineState:
 
         if self.mode == "indian_female":
             self.world_female.update_config(pitch_shift=self.pitch, formant_shift=self.formant, gate_db=self.gate_db)
-        elif self.mode == "indian_female_ai":
-            if self.rvc is not None:
-                self.rvc.update_config(pitch_shift=self.pitch, block_ms=self.block_ms, gate_db=self.gate_db)
+        elif self.mode in ("indian_female_ai", "genz_cutie") and self.rvc is not None:
+            self.rvc.update_config(pitch_shift=self.pitch, block_ms=self.block_ms, gate_db=self.gate_db)
+        elif self.mode == "genz_cutie":
+            self.world_female.update_config(pitch_shift=self.pitch, formant_shift=self.formant, gate_db=self.gate_db)
         else:
             base = DSP_PRESETS[self.mode]
             custom = DSPPreset(**vars(base))
@@ -241,14 +254,14 @@ class EngineState:
 
     def reset_defaults(self) -> None:
         """Restore optimal factory tuning for the active voice and automation flags."""
-        self.block_ms = 160
+        self.block_ms = 200
         self.auto_switch_mic = True
         self.keep_in_background = True
         self.monitor_enabled = False
         self.router.monitor_enabled = False
         self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-62.0)
         if self.rvc is not None:
-            self.rvc.update_config(pitch_shift=10.0, block_ms=160, gate_db=-52.0)
+            self.rvc.update_config(block_ms=200)
         self.apply_mode(self.mode)
 
     # ---------------------------------------------- Call & Mic Auto-Switch --
@@ -264,7 +277,7 @@ class EngineState:
             if self.input_idx is None or self.output_idx is None:
                 raise RuntimeError("No valid microphone or CABLE Input device found.")
 
-            prebuf = 180 if self.mode == "indian_female_ai" else (100 if self.mode == "indian_female" else 60)
+            prebuf = 200 if (self.mode in ("indian_female_ai", "genz_cutie") and self.rvc is not None) else (100 if self.mode in ("indian_female", "genz_cutie") else 60)
             self.router.start(
                 input_device=self.input_idx,
                 output_device=self.output_idx,
@@ -496,8 +509,8 @@ def get_state() -> dict:
 
 @app.post("/api/mode")
 def set_mode(req: ModeReq) -> dict:
-    if req.mode == "indian_female_ai" and STATE.rvc is None and STATE.rvc_status == "loading":
-        raise HTTPException(status_code=409, detail="Sweet Girl AI model is still warming up on DirectML...")
+    if req.mode in ("indian_female_ai", "genz_cutie") and STATE.rvc is None and STATE.rvc_status == "loading":
+        raise HTTPException(status_code=409, detail="AI voice model is still warming up on DirectML...")
     try:
         STATE.apply_mode(req.mode)
         if STATE.router.running and STATE.active_call_app:
@@ -529,8 +542,8 @@ def reset_defaults_endpoint() -> dict:
 
 @app.post("/api/start")
 def start_audio(req: StartReq) -> dict:
-    if STATE.mode == "indian_female_ai" and STATE.rvc is None and STATE.rvc_status == "loading":
-        raise HTTPException(status_code=409, detail="Sweet Girl AI model still warming up. Wait 2 seconds and try again.")
+    if STATE.mode in ("indian_female_ai", "genz_cutie") and STATE.rvc is None and STATE.rvc_status == "loading":
+        raise HTTPException(status_code=409, detail="AI voice model still warming up. Wait 2 seconds and try again.")
     if req.input_idx is not None:
         STATE.input_idx = req.input_idx
     if req.output_idx is not None:
@@ -633,10 +646,10 @@ async def ws_telemetry(ws: WebSocket) -> None:
     try:
         while True:
             r = STATE.router
-            if STATE.mode == "indian_female":
+            if STATE.mode == "indian_female" or (STATE.mode == "genz_cutie" and STATE.rvc is None):
                 proc_ms = STATE.world_female.last_infer_ms
                 blk_ms = STATE.world_female.cfg.block_ms
-            elif STATE.mode == "indian_female_ai" and STATE.rvc is not None:
+            elif STATE.mode in ("indian_female_ai", "genz_cutie") and STATE.rvc is not None:
                 proc_ms = STATE.rvc.last_infer_ms
                 blk_ms = STATE.block_ms
             else:
