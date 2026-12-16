@@ -17,26 +17,18 @@ import time
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
-import librosa
 import numpy as np
 from safetensors.torch import load_file
 from scipy import signal
-import soundfile as sf
 import torch
 from vocos import Vocos
 
 from f5_tts.model import CFM, DiT
-from f5_tts.model.utils import get_tokenizer
 
+from src.audio_io import load_clean_audio, pick_torch_device
 from src.hinglish_normalizer import to_unified_devanagari
 
-
-def _pick_device() -> torch.device:
-    if hasattr(torch, "xpu") and torch.xpu.is_available():
-        return torch.device("xpu")
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    return torch.device("cpu")
+_pick_device = pick_torch_device
 
 
 class HinglishTtsEngine:
@@ -141,19 +133,15 @@ class HinglishTtsEngine:
 
     @staticmethod
     def load_clean_audio(audio_path: str | Path, target_sr: int = 24000, max_sec: float = 9.0) -> np.ndarray:
-        """Load arbitrary WAV/MP3/FLAC/OGG, convert mono, trim edge silences, cap max_sec."""
-        wav, sr = librosa.load(str(audio_path), sr=target_sr, mono=True)
-        wav = np.asarray(wav, dtype=np.float32)
-        if len(wav) == 0:
-            raise ValueError("Uploaded reference audio is empty.")
-        wav, _ = librosa.effects.trim(wav, top_db=28)
-        if len(wav) < int(target_sr * 0.8):
-            raise ValueError("Reference sample is too short after trimming silence (need >= 1.5s of speech).")
-        max_samples = int(target_sr * max_sec)
-        if len(wav) > max_samples:
-            wav = wav[:max_samples]
-        pad_tail = np.zeros(int(target_sr * 0.05), dtype=np.float32)
-        return np.concatenate([wav, pad_tail])
+        """Load arbitrary M4A/MP3/WAV/OGG/OPUS/FLAC, trim silences, cap max_sec, and add 50ms tail."""
+        return load_clean_audio(
+            audio_path,
+            target_sr=target_sr,
+            min_sec=0.8,
+            max_sec=max_sec,
+            trim_db=28.0,
+            pad_tail_ms=50,
+        )
 
     def transcribe_hindi(self, audio_path: str | Path) -> str:
         """Auto-transcribe uploaded reference audio into Devanagari Hindi via Whisper."""

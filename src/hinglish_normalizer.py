@@ -12,7 +12,7 @@ ALLOWED_PUNCT = set(" !\"#$%&'()*+,-./0123456789:;=>?@।")
 ROMAN_HINDI_WORDS: dict[str, str] = {
     "aa": "आ", "aaj": "आज", "aana": "आना", "aao": "आओ", "aap": "आप", "aapka": "आपका",
     "aapki": "आपकी", "aapke": "आपके", "ab": "अब", "abhi": "अभी", "accha": "अच्छा",
-    "achha": "अच्छा", "acha": "अच्छा", "agar": "अगर", "alag": "अलग्", "apna": "अपना",
+    "achha": "अच्छा", "acha": "अच्छा", "agar": "अगर", "alag": "अलग", "apna": "अपना",
     "apni": "अपनी", "apne": "अपने", "arey": "अरे", "arre": "अरे", "aur": "और",
     "baad": "बाद", "baat": "बात", "babu": "बाबू", "bacha": "बचा", "badhiya": "बढ़िया",
     "badiya": "बढ़िया", "bahar": "बाहर", "bahut": "बहुत", "baja": "बजा", "baje": "बजे",
@@ -70,6 +70,14 @@ ROMAN_HINDI_WORDS: dict[str, str] = {
     "waise": "वैसे", "waqt": "वक्त", "woh": "वह", "wo": "वो", "ya": "या",
     "yaad": "याद", "yaar": "यार", "yahan": "यहाँ", "ye": "ये", "yeh": "यह",
     "zara": "ज़रा", "zyada": "ज़्यादा", "abey": "अबे", "abe": "अबे", "saale": "साले",
+    "aaja": "आजा", "aajao": "आजाओ", "aaya": "आया", "aaye": "आए", "aayi": "आई",
+    "aayega": "आयेगा", "aayegi": "आयेगी", "aayenge": "आयेंगे", "aaunga": "आऊँगा",
+    "jaayega": "जायेगा", "jayega": "जायेगा", "jayegi": "जायेगी", "jayenge": "जायेंगे",
+    "jaunga": "जाऊँगा", "ghoomne": "घूमने", "ghumne": "घूमने", "ghoomna": "घूमना",
+    "karta": "करता", "karti": "करती", "karte": "करते", "karna": "करना",
+    "karunga": "करूँगा", "karoge": "करोगे", "chalta": "चलता", "chalti": "चलती",
+    "chalega": "चलेगा", "chalenge": "चलेंगे", "bolta": "बोलता", "bolti": "बोलती",
+    "milega": "मिलेगा", "milegi": "मिलेगी", "sham": "शाम", "shaam": "शाम",
 }
 
 ENGLISH_LOAN_CANONICAL: dict[str, str] = {
@@ -111,6 +119,8 @@ ENGLISH_LOAN_CANONICAL: dict[str, str] = {
     "yes": "यस", "yesterday": "यस्टरडे", "you": "यू", "delhi": "दिल्ली",
     "bengaluru": "बेंगलुरु", "bangalore": "बैंगलोर", "chennai": "चेन्नई",
     "hyderabad": "हैदराबाद", "kolkata": "कोलकाता",
+    "mood": "मूड", "tension": "टेंशन", "same": "सेम", "ditto": "डिट्टो",
+    "scene": "सीन", "plan": "प्लान", "traffic": "ट्रैफिक", "sorry": "सॉरी",
 }
 
 # Phonetic Roman-Hinglish digraph rules -> Devanagari fallback
@@ -166,7 +176,9 @@ def _phonetic_roman_to_devanagari(word: str) -> str:
             if v_hit is not None:
                 vp, vm = v_hit
                 i += len(vp)
-                # Nasalization 'n' followed by consonant or end after vowel
+                # Casual Hinglish words ending in single 'a' sound like long aa (e.g. karta, aayega)
+                if vp == "a" and i == n:
+                    vm = "ा"
                 out.append(dev + vm)
             else:
                 # Another consonant immediately follows -> halant (except end-of-word)

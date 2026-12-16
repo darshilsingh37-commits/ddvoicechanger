@@ -479,8 +479,8 @@
             <input id="cloneName" class="text-in" type="text" placeholder="e.g. Friend Hindi Voice" />
           </div>
           <div class="field">
-            <label>Upload Clean Hindi Voice Sample (3–12s WAV/MP3/OGG)</label>
-            <input id="cloneFile" class="text-in" type="file" accept="audio/*,.wav,.mp3,.ogg,.m4a,.flac" />
+            <label>Upload Clean Hindi Voice Sample (3–12s M4A/MP3/WAV/OGG/OPUS)</label>
+            <input id="cloneFile" class="text-in" type="file" accept="audio/*,.wav,.mp3,.ogg,.opus,.oga,.m4a,.aac,.flac,.webm,.mp4,.wma" />
           </div>
           <div class="field">
             <label>Optional Sample Transcript (leave blank to auto-detect with Whisper)</label>
@@ -880,6 +880,7 @@
               const res = await api("/api/mode", "POST", { mode: `clone:${v.voice_id}` });
               if (state) state.mode = res.mode;
               updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
+              $("#ttsVoiceSelect").value = v.voice_id;
             } catch (e) { alert(e.message); }
           };
           studioGrid.appendChild(sCard);
@@ -906,8 +907,9 @@
         card.querySelector(".act-use").onclick = async () => {
           try {
             const res = await api("/api/mode", "POST", { mode: `clone:${v.voice_id}` });
-            state.mode = res.mode;
+            if (state) state.mode = res.mode;
             updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
+            $("#ttsVoiceSelect").value = v.voice_id;
           } catch (e) { alert(e.message); }
         };
         card.querySelector(".act-tts").onclick = () => { sel.value = v.voice_id; };
@@ -922,6 +924,7 @@
               clonedVoices = r.voices;
               if (state) state.mode = r.mode;
               renderAddedVoicesUI();
+              if (r.voice_id) sel.value = r.voice_id;
             } catch (e) { alert(e.message); }
           };
         }
@@ -935,7 +938,21 @@
         };
         box.appendChild(card);
       });
-      if (prevSel && clonedVoices.some((v) => v.voice_id === prevSel)) sel.value = prevSel;
+      const activeCloneId = state?.mode?.startsWith("clone:") ? state.mode.slice(6) : "";
+      if (prevSel && clonedVoices.some((v) => v.voice_id === prevSel)) {
+        sel.value = prevSel;
+      } else if (activeCloneId && clonedVoices.some((v) => v.voice_id === activeCloneId)) {
+        sel.value = activeCloneId;
+      } else {
+        sel.value = clonedVoices[0].voice_id;
+      }
+    }
+
+    function setCloneStatus(msg, tone = "info") {
+      const el = $("#cloneStatusTxt");
+      if (!el) return;
+      el.textContent = msg;
+      el.style.color = tone === "error" ? "#fca5a5" : tone === "ok" ? "#86efac" : "var(--muted)";
     }
 
     async function loadClonedVoices() {
@@ -950,14 +967,13 @@
     async function uploadClonedVoice(permanent) {
       if (!$("#cloneConsent").checked) {
         alert("Please confirm you have speaker consent first.");
-        return;
+        return null;
       }
       const file = $("#cloneFile").files[0];
       if (!file) {
         alert("Select a Hindi/voice audio sample first, or click Rec 5s Mic.");
-        return;
+        return null;
       }
-      const status = $("#cloneStatusTxt");
       const activeStepBtn = $("#seedStepsPills .chunk-pill.active");
       const steps = activeStepBtn ? Number(activeStepBtn.dataset.steps) : 4;
       const fd = new FormData();
@@ -969,7 +985,7 @@
       try {
         $("#addTempVoiceBtn").disabled = true;
         $("#addPermVoiceBtn").disabled = true;
-        status.textContent = "Loading Seed-VC on Intel Arc XPU & extracting exact voice fingerprint...";
+        setCloneStatus("Loading Seed-VC on Intel Arc XPU & extracting exact voice fingerprint...", "info");
         const resp = await fetch("/api/cloner/add", { method: "POST", body: fd });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "Clone failed");
@@ -977,14 +993,25 @@
         if (state) state.mode = data.mode;
         updateModeUI(data.mode, 0, 0, -54, state?.block_ms || 200);
         $("#ttsVoiceSelect").value = data.voice;
-        status.textContent = `Cloned & activated! Start Voice Changer or generate Hinglish messages below.`;
+        setCloneStatus("✓ Cloned & added to Target Added Voice + Voice Studio!", "ok");
+        return data.voice;
       } catch (e) {
-        status.textContent = `Error: ${e.message}`;
+        setCloneStatus(`Error: ${e.message}`, "error");
+        return null;
       } finally {
         $("#addTempVoiceBtn").disabled = false;
         $("#addPermVoiceBtn").disabled = false;
       }
     }
+
+    $("#cloneFile").addEventListener("change", (e) => {
+      const f = e.target.files?.[0];
+      if (!f) return;
+      if (!$("#cloneName").value.trim()) {
+        $("#cloneName").value = f.name.replace(/\.[^.]+$/, "");
+      }
+      setCloneStatus(`Ready: '${f.name}' — click '+ Use Temporarily' or '★ Save Permanently' below (or hit Generate directly).`, "info");
+    });
 
     $("#jumpClonerBtn").addEventListener("click", () => {
       document.querySelector('.tab-btn[data-tab="cloner"]')?.click();
@@ -1000,14 +1027,13 @@
     });
 
     $("#recMicSampleBtn").addEventListener("click", async () => {
-      const status = $("#cloneStatusTxt");
       const fd = new FormData();
       fd.append("name", $("#cloneName").value.trim() || "Recorded Voice");
       fd.append("permanent", "false");
       fd.append("seconds", "5");
       try {
         $("#recMicSampleBtn").disabled = true;
-        status.textContent = "Speak clearly into your mic for 5 seconds...";
+        setCloneStatus("Speak clearly into your mic for 5 seconds...", "info");
         const resp = await fetch("/api/cloner/record-mic", { method: "POST", body: fd });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "Mic record failed");
@@ -1015,9 +1041,9 @@
         if (state) state.mode = data.mode;
         updateModeUI(data.mode, 0, 0, -54, state?.block_ms || 200);
         $("#ttsVoiceSelect").value = data.voice;
-        status.textContent = "5s mic sample captured & cloned temporarily! Click Save ★ to keep permanently.";
+        setCloneStatus("✓ 5s mic sample captured & added to Target Added Voice + Voice Studio!", "ok");
       } catch (e) {
-        status.textContent = `Error: ${e.message}`;
+        setCloneStatus(`Error: ${e.message}`, "error");
       } finally {
         $("#recMicSampleBtn").disabled = false;
       }
@@ -1028,14 +1054,23 @@
     });
 
     $("#genTtsBtn").addEventListener("click", async () => {
-      const vid = $("#ttsVoiceSelect").value;
       const txt = $("#ttsText").value.trim();
-      if (!vid) { alert("Add/select a cloned voice first."); return; }
       if (!txt) { alert("Enter Hinglish or Hindi text first."); return; }
+      let vid = $("#ttsVoiceSelect").value;
       const status = $("#ttsStatusTxt");
       try {
         $("#genTtsBtn").disabled = true;
+        if (!vid && $("#cloneFile").files[0]) {
+          status.textContent = "Adding your selected sample file to Target Added Voice first...";
+          status.style.color = "var(--muted)";
+          vid = await uploadClonedVoice(false);
+        }
+        if (!vid) {
+          alert("Add/select a cloned voice first (choose a sample file and click + Use Temporarily).");
+          return;
+        }
         status.textContent = "Generating ditto Hinglish voice message on F5-Hindi (Intel Arc XPU)...";
+        status.style.color = "var(--muted)";
         const res = await api("/api/cloner/tts", "POST", {
           voice_id: vid,
           text: txt,
@@ -1049,8 +1084,10 @@
         player.style.display = "block";
         $("#ttsActionsRow").style.display = "flex";
         player.play().catch(() => {});
+        status.style.color = "#86efac";
         status.textContent = `Ready (${res.duration_sec}s generated in ${res.elapsed_sec}s) · ${res.normalized_text}`;
       } catch (e) {
+        status.style.color = "#fca5a5";
         status.textContent = `Error: ${e.message}`;
       } finally {
         $("#genTtsBtn").disabled = false;

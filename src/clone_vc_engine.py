@@ -22,7 +22,6 @@ import uuid
 
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
-import librosa
 import numpy as np
 from scipy import signal
 import soundfile as sf
@@ -30,13 +29,9 @@ import torch
 import torchaudio
 import yaml
 
+from src.audio_io import load_clean_audio, pick_torch_device
 
-def _pick_device() -> torch.device:
-    if hasattr(torch, "xpu") and torch.xpu.is_available():
-        return torch.device("xpu")
-    if torch.cuda.is_available():
-        return torch.device("cuda")
-    return torch.device("cpu")
+_pick_device = pick_torch_device
 
 
 @dataclass
@@ -280,9 +275,7 @@ class SeedVCCloneEngine:
         self.ensure_loaded()
         assert self._w2v_ext is not None and self._w2v is not None and self._camp is not None and self._smodel is not None
 
-        raw, _ = librosa.load(str(wav_path), sr=self.target_sr, mono=True)
-        raw, _ = librosa.effects.trim(raw, top_db=28)
-        raw22 = np.asarray(raw[: int(self.target_sr * 2.2)], dtype=np.float32)
+        raw22 = load_clean_audio(wav_path, target_sr=self.target_sr, min_sec=0.8, max_sec=2.2, trim_db=28.0)
         raw16 = signal.resample_poly(raw22, 16000, self.target_sr).astype(np.float32)
 
         ref22_t = torch.from_numpy(raw22).unsqueeze(0).to(self.device)
@@ -346,12 +339,11 @@ class SeedVCCloneEngine:
         clean_wav = vdir / "ref_clean.wav"
         prompt_pt = vdir / "seed_prompt.pt"
 
-        wav, _ = librosa.load(str(sample_path), sr=24000, mono=True)
-        wav, _ = librosa.effects.trim(np.asarray(wav, dtype=np.float32), top_db=28)
-        if len(wav) < 24000:
+        try:
+            wav = load_clean_audio(sample_path, target_sr=24000, min_sec=1.0, max_sec=10.0, trim_db=28.0)
+        except Exception:
             shutil.rmtree(vdir, ignore_errors=True)
-            raise ValueError("Voice sample must have at least 1.5 seconds of clean speech.")
-        wav = wav[: 24000 * 10]
+            raise
         pk = float(np.max(np.abs(wav)))
         if pk > 1e-5:
             wav = wav * (0.75 / pk)
