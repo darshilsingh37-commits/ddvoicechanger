@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import atexit
 from contextlib import asynccontextmanager
+import json
 import os
 from pathlib import Path
 import signal
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.request
@@ -22,9 +24,13 @@ if sys.stdout is None:
 if sys.stderr is None:
     sys.stderr = open(os.devnull, "w", encoding="utf-8")
 
-from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
-from fastapi.responses import HTMLResponse
+from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse, HTMLResponse
+import numpy as np
 from pydantic import BaseModel
+from scipy import signal as sig
+import sounddevice as sd
+import soundfile as sf
 import uvicorn
 
 from src.audio_router import (
@@ -42,7 +48,9 @@ from src.audio_router import (
 )
 from src.call_monitor import CallMonitor
 from src.call_popup import CallOverlayManager
+from src.clone_vc_engine import SeedVCCloneEngine
 from src.dsp_engine import DSP_PRESETS, DSPEngine, DSPPreset
+from src.hinglish_tts_engine import HinglishTtsEngine
 from src.rvc_engine import RVCOnnxEngine
 from src.world_engine import WorldFemaleEngine
 
@@ -66,6 +74,9 @@ class EngineState:
         self.router = AudioRouter()
         self.dsp = DSPEngine(sample_rate=48000)
         self.world_female = WorldFemaleEngine()
+        self.clone_vc = SeedVCCloneEngine(ROOT_DIR)
+        self.hinglish_tts = HinglishTtsEngine(MODELS_DIR)
+        self.last_tts_wav_path = ROOT_DIR / "voices" / "_last_hinglish_msg.wav"
         self.rvc: RVCOnnxEngine | None = None
         self.rvc_status = "loading"
         self.rvc_provider = ""
@@ -171,7 +182,23 @@ class EngineState:
 
         threading.Thread(target=_run, daemon=True).start()
 
+    def get_mode_label(self, mode: str) -> str:
+        if mode.startswith("clone:"):
+            vid = mode.split(":", 1)[1]
+            prof = self.clone_vc.profiles.get(vid)
+            return f"{prof.name} (Clone)" if prof else "Cloned Voice"
+        return MODE_LABELS.get(mode, mode)
+
     def apply_mode(self, mode: str) -> None:
+        if mode.startswith("clone:"):
+            vid = mode.split(":", 1)[1]
+            prof = self.clone_vc.select_voice(vid)
+            self.mode = mode
+            self.pitch = 0.0
+            self.formant = 0.0
+            self.gate_db = self.clone_vc.gate_db
+            self.router.set_processor(self.clone_vc.process)
+            return
         if mode not in MODE_LABELS:
             raise ValueError(f"Unknown mode: {mode}")
         if mode == "indian_female_ai" and self.rvc is None:
@@ -238,7 +265,9 @@ class EngineState:
         if keep_in_background is not None:
             self.keep_in_background = bool(keep_in_background)
 
-        if self.mode == "indian_female":
+        if self.mode.startswith("clone:"):
+            self.clone_vc.update_config(gate_db=self.gate_db)
+        elif self.mode == "indian_female":
             self.world_female.update_config(pitch_shift=self.pitch, formant_shift=self.formant, gate_db=self.gate_db)
         elif self.mode in ("indian_female_ai", "genz_cutie") and self.rvc is not None:
             self.rvc.update_config(pitch_shift=self.pitch, block_ms=self.block_ms, gate_db=self.gate_db)
@@ -267,7 +296,7 @@ class EngineState:
     # ---------------------------------------------- Call & Mic Auto-Switch --
     def activate_cable_mode(self, mode_override: str | None = None, for_call: bool = False) -> None:
         with self._state_lock:
-            if mode_override and mode_override in MODE_LABELS:
+            if mode_override and (mode_override in MODE_LABELS or mode_override.startswith("clone:")):
                 self.apply_mode(mode_override)
             else:
                 self.apply_mode(self.mode)
@@ -277,7 +306,10 @@ class EngineState:
             if self.input_idx is None or self.output_idx is None:
                 raise RuntimeError("No valid microphone or CABLE Input device found.")
 
-            prebuf = 200 if (self.mode in ("indian_female_ai", "genz_cutie") and self.rvc is not None) else (100 if self.mode in ("indian_female", "genz_cutie") else 60)
+            prebuf = (
+                360 if self.mode.startswith("clone:")
+                else (200 if (self.mode in ("indian_female_ai", "genz_cutie") and self.rvc is not None) else (100 if self.mode in ("indian_female", "genz_cutie") else 60))
+            )
             self.router.start(
                 input_device=self.input_idx,
                 output_device=self.output_idx,
@@ -295,7 +327,7 @@ class EngineState:
             self.call_prompt_pending = False
             self.switched_for_call = for_call or (self.active_call_app is not None)
             if self.active_call_app:
-                self.overlay.show_active_pill(self.active_call_app, MODE_LABELS.get(self.mode, self.mode))
+                self.overlay.show_active_pill(self.active_call_app, self.get_mode_label(self.mode))
 
     def deactivate_cable_mode(self, reason: str = "manual") -> str:
         with self._state_lock:
@@ -322,7 +354,7 @@ class EngineState:
                 set_cable_as_default_mic()
                 self.default_mic_is_virtual = True
             self.switched_for_call = True
-            self.overlay.show_active_pill(app_name, MODE_LABELS.get(self.mode, self.mode))
+            self.overlay.show_active_pill(app_name, self.get_mode_label(self.mode))
             return
 
         # Keep default on normal mic and ask user whether to switch this call to CABLE
@@ -384,6 +416,10 @@ class EngineState:
         if self._shutting_down:
             return
         self._shutting_down = True
+        try:
+            self.clone_vc.cleanup_temp_voices()
+        except Exception:
+            pass
         try:
             self.call_monitor.stop()
         except Exception:
@@ -514,7 +550,7 @@ def set_mode(req: ModeReq) -> dict:
     try:
         STATE.apply_mode(req.mode)
         if STATE.router.running and STATE.active_call_app:
-            STATE.overlay.show_active_pill(STATE.active_call_app, MODE_LABELS.get(STATE.mode, STATE.mode))
+            STATE.overlay.show_active_pill(STATE.active_call_app, STATE.get_mode_label(STATE.mode))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {"ok": True, "mode": STATE.mode, "pitch": STATE.pitch, "formant": STATE.formant, "gate_db": STATE.gate_db}
@@ -640,13 +676,236 @@ def quit_app() -> dict:
     return {"ok": True}
 
 
+# ---------------------------------------------- Added Voices & Hinglish TTS --
+def _serialize_voices() -> list[dict]:
+    items = []
+    for p in sorted(STATE.clone_vc.profiles.values(), key=lambda v: v.created_at, reverse=True):
+        items.append(
+            {
+                "voice_id": p.voice_id,
+                "name": p.name,
+                "permanent": p.permanent,
+                "ref_text": p.ref_text,
+                "duration_sec": round(p.duration_sec, 1),
+            }
+        )
+    return items
+
+
+@app.get("/api/cloner/voices")
+def list_cloned_voices() -> dict:
+    dev_name = (
+        f"Intel Arc XPU ({torch_dev_name()})"
+        if STATE.clone_vc.device.type == "xpu"
+        else str(STATE.clone_vc.device).upper()
+    )
+    return {
+        "voices": _serialize_voices(),
+        "active_mode": STATE.mode,
+        "seed_loaded": STATE.clone_vc.is_loaded,
+        "tts_loaded": STATE.hinglish_tts.is_ready,
+        "device": dev_name,
+        "has_last_tts": STATE.last_tts_wav_path.exists(),
+    }
+
+
+def torch_dev_name() -> str:
+    try:
+        import torch
+        if hasattr(torch, "xpu") and torch.xpu.is_available():
+            return torch.xpu.get_device_name(0)
+    except Exception:
+        pass
+    return "Arc"
+
+
+@app.post("/api/cloner/add")
+async def add_cloned_voice(
+    audio: UploadFile = File(...),
+    name: str = Form("Custom Hindi Voice"),
+    permanent: bool = Form(False),
+    ref_text: str = Form(""),
+    steps: int = Form(4),
+) -> dict:
+    suffix = Path(audio.filename or "sample.wav").suffix or ".wav"
+    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+        tmp_path = Path(tmp.name)
+        tmp.write(await audio.read())
+    try:
+        STATE.clone_vc.update_config(diffusion_steps=steps)
+        prof = STATE.clone_vc.add_voice(name=name, sample_path=tmp_path, permanent=permanent, ref_text=ref_text)
+        STATE.apply_mode(f"clone:{prof.voice_id}")
+        return {"ok": True, "voice": prof.voice_id, "voices": _serialize_voices(), "mode": STATE.mode}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+class VoiceIdReq(BaseModel):
+    voice_id: str
+
+
+class ClonerQualityReq(BaseModel):
+    steps: int = 4
+
+
+@app.post("/api/cloner/quality")
+def set_cloner_quality(req: ClonerQualityReq) -> dict:
+    STATE.clone_vc.update_config(diffusion_steps=req.steps)
+    return {"ok": True, "steps": STATE.clone_vc.diffusion_steps}
+
+
+@app.post("/api/cloner/make-permanent")
+def promote_voice_permanent(req: VoiceIdReq) -> dict:
+    try:
+        prof = STATE.clone_vc.make_permanent(req.voice_id)
+        if STATE.mode == f"clone:{req.voice_id}":
+            STATE.mode = f"clone:{prof.voice_id}"
+        return {"ok": True, "voice_id": prof.voice_id, "voices": _serialize_voices(), "mode": STATE.mode}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/cloner/delete")
+def delete_cloned_voice(req: VoiceIdReq) -> dict:
+    was_active = STATE.mode == f"clone:{req.voice_id}"
+    STATE.clone_vc.remove_voice(req.voice_id)
+    if was_active:
+        STATE.apply_mode("deep_bass")
+    return {"ok": True, "voices": _serialize_voices(), "mode": STATE.mode}
+
+
+@app.get("/api/cloner/sample/{voice_id}")
+def get_cloned_sample(voice_id: str) -> FileResponse:
+    prof = STATE.clone_vc.profiles.get(voice_id)
+    if not prof or not prof.ref_wav_path.exists():
+        raise HTTPException(status_code=404, detail="Sample not found")
+    return FileResponse(prof.ref_wav_path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/cloner/record-mic")
+def record_mic_sample(
+    name: str = Form("My Recorded Voice"),
+    permanent: bool = Form(False),
+    seconds: int = Form(5),
+) -> dict:
+    if STATE.router.running:
+        raise HTTPException(status_code=409, detail="Stop Voice Changer first before recording a new mic sample.")
+    if STATE.input_idx is None:
+        raise HTTPException(status_code=400, detail="No physical microphone selected.")
+    dur = max(3, min(10, int(seconds)))
+    refresh_portaudio()
+    dev = STATE.input_idx
+    info = sd.query_devices(dev)
+    sr = int(round(float(info.get("default_samplerate") or 48000)))
+    ch = min(2, max(1, int(info["max_input_channels"])))
+    rec = sd.rec(int(dur * sr), samplerate=sr, channels=ch, dtype="float32", device=dev)
+    sd.wait()
+    mono = rec.mean(axis=1) if ch > 1 else rec[:, 0]
+    with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
+        tmp_path = Path(tmp.name)
+    try:
+        sf.write(str(tmp_path), mono, sr, subtype="PCM_16")
+        prof = STATE.clone_vc.add_voice(name=name, sample_path=tmp_path, permanent=permanent, ref_text="")
+        STATE.apply_mode(f"clone:{prof.voice_id}")
+        return {"ok": True, "voice": prof.voice_id, "voices": _serialize_voices(), "mode": STATE.mode}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+class HinglishTtsReq(BaseModel):
+    voice_id: str
+    text: str
+    ref_text: str = ""
+    speed: float = 1.0
+    nfe_step: int = 24
+    play_in_call: bool = False
+
+
+@app.post("/api/cloner/tts")
+def generate_hinglish_tts(req: HinglishTtsReq) -> dict:
+    prof = STATE.clone_vc.profiles.get(req.voice_id)
+    if prof is None:
+        raise HTTPException(status_code=404, detail="Select or add a cloned voice first.")
+    try:
+        ref_txt = req.ref_text.strip() or prof.ref_text
+        wav24, sr24, norm_gen, norm_ref, elapsed = STATE.hinglish_tts.synthesize(
+            text=req.text,
+            ref_audio_path=prof.ref_wav_path,
+            ref_text=ref_txt,
+            speed=req.speed,
+            nfe_step=req.nfe_step,
+        )
+        # Cache detected reference transcript back to meta.json for instant future generations
+        if not prof.ref_text and norm_ref:
+            prof.ref_text = norm_ref
+            meta_file = prof.ref_wav_path.parent / "meta.json"
+            if meta_file.exists():
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                meta["ref_text"] = norm_ref
+                meta_file.write_text(json.dumps(meta, indent=2), encoding="utf-8")
+
+        STATE.last_tts_wav_path.parent.mkdir(parents=True, exist_ok=True)
+        sf.write(str(STATE.last_tts_wav_path), wav24, sr24, subtype="PCM_16")
+
+        if req.play_in_call and STATE.router.running:
+            wav48 = sig.resample_poly(wav24, 2, 1).astype(np.float32)
+            STATE.router.inject_clip(wav48)
+
+        return {
+            "ok": True,
+            "duration_sec": round(len(wav24) / sr24, 2),
+            "elapsed_sec": round(elapsed, 2),
+            "normalized_text": norm_gen,
+            "ref_text_used": norm_ref,
+            "audio_url": f"/api/cloner/tts-audio?t={int(time.time()*1000)}",
+            "injected_to_call": bool(req.play_in_call and STATE.router.running),
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/cloner/tts-audio")
+def download_hinglish_tts() -> FileResponse:
+    if not STATE.last_tts_wav_path.exists():
+        raise HTTPException(status_code=404, detail="No Hinglish voice message generated yet.")
+    return FileResponse(
+        STATE.last_tts_wav_path,
+        media_type="audio/wav",
+        filename="hinglish_voice_message.wav",
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/cloner/play-call")
+def play_last_tts_to_call() -> dict:
+    if not STATE.last_tts_wav_path.exists():
+        raise HTTPException(status_code=404, detail="Generate a Hinglish voice message first.")
+    wav, sr = sf.read(str(STATE.last_tts_wav_path), dtype="float32")
+    if wav.ndim > 1:
+        wav = wav.mean(axis=1)
+    if STATE.router.running:
+        g = int(np.gcd(48000, sr))
+        wav48 = sig.resample_poly(wav, 48000 // g, sr // g).astype(np.float32)
+        STATE.router.inject_clip(wav48)
+        return {"ok": True, "mode": "call_injected", "duration_sec": round(len(wav) / sr, 2)}
+    sd.play(wav, sr, device=STATE.monitor_idx)
+    return {"ok": True, "mode": "speaker_preview", "duration_sec": round(len(wav) / sr, 2)}
+
+
 @app.websocket("/ws/telemetry")
 async def ws_telemetry(ws: WebSocket) -> None:
     await ws.accept()
     try:
         while True:
             r = STATE.router
-            if STATE.mode == "indian_female" or (STATE.mode == "genz_cutie" and STATE.rvc is None):
+            if STATE.mode.startswith("clone:"):
+                proc_ms = STATE.clone_vc.last_infer_ms
+                blk_ms = STATE.clone_vc.block_ms
+            elif STATE.mode == "indian_female" or (STATE.mode == "genz_cutie" and STATE.rvc is None):
                 proc_ms = STATE.world_female.last_infer_ms
                 blk_ms = STATE.world_female.cfg.block_ms
             elif STATE.mode in ("indian_female_ai", "genz_cutie") and STATE.rvc is not None:

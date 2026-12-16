@@ -232,6 +232,17 @@ class AudioRouter:
         self.last_error: str | None = None
         self.underruns: int = 0
         self._in_sr: int = SAMPLE_RATE
+        self._max_buf_samples: int = int(SAMPLE_RATE * 0.42)
+        self._inject_buf = np.zeros(0, dtype=np.float32)
+
+    def inject_clip(self, clip_48k: np.ndarray) -> None:
+        """Queue a 48 kHz mono float32 voice clip to play directly into the call stream."""
+        with self._buf_lock:
+            self._inject_buf = np.concatenate([self._inject_buf, np.asarray(clip_48k, dtype=np.float32)])
+
+    def clear_injected_clip(self) -> None:
+        with self._buf_lock:
+            self._inject_buf = np.zeros(0, dtype=np.float32)
 
     def set_processor(self, fn: Callable[[np.ndarray], np.ndarray]) -> None:
         with self._lock:
@@ -255,6 +266,8 @@ class AudioRouter:
         self.underruns = 0
         self.monitor_enabled = monitor_enabled
         self.block_ms = (block_size / SAMPLE_RATE) * 1000.0
+        self._max_buf_samples = max(int(SAMPLE_RATE * 0.42), int(round((prebuffer_ms + 240) * SAMPLE_RATE / 1000.0)))
+        self._inject_buf = np.zeros(0, dtype=np.float32)
         self._out_buf = np.zeros(0, dtype=np.float32)
         self._mon_buf = np.zeros(0, dtype=np.float32)
         self._out_primed = False
@@ -452,7 +465,7 @@ class AudioRouter:
         self._worker_thread.start()
 
     def _process_loop(self) -> None:
-        max_buf = int(SAMPLE_RATE * 0.42)  # Keep latency bounded while allowing chunked engines room
+        max_buf = self._max_buf_samples
         while self.running:
             try:
                 chunk = self._in_queue.get(timeout=0.05)
@@ -463,14 +476,28 @@ class AudioRouter:
                 g = int(np.gcd(SAMPLE_RATE, self._in_sr))
                 chunk = signal.resample_poly(chunk, SAMPLE_RATE // g, self._in_sr // g).astype(np.float32)
 
+            injected: np.ndarray | None = None
+            with self._buf_lock:
+                if len(self._inject_buf) > 0:
+                    take = min(len(chunk), len(self._inject_buf))
+                    part = self._inject_buf[:take]
+                    self._inject_buf = self._inject_buf[take:]
+                    if take < len(chunk):
+                        injected = np.pad(part, (0, len(chunk) - take))
+                    else:
+                        injected = part
+
             t0 = time.perf_counter()
-            with self._lock:
-                proc = self._processor
-            try:
-                out = proc(chunk) if proc is not None else chunk
-            except Exception as exc:
-                self.last_error = str(exc)
-                out = np.zeros_like(chunk)
+            if injected is not None:
+                out = injected
+            else:
+                with self._lock:
+                    proc = self._processor
+                try:
+                    out = proc(chunk) if proc is not None else chunk
+                except Exception as exc:
+                    self.last_error = str(exc)
+                    out = np.zeros_like(chunk)
 
             dt_ms = (time.perf_counter() - t0) * 1000.0
             self.last_proc_ms = dt_ms

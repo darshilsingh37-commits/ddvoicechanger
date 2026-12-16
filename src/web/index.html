@@ -242,7 +242,45 @@
     }
     .guide-card h3 { margin: 0 0 6px; font-size: 14px; color: #fff; }
     code { background: rgba(255,255,255,0.08); padding: 2px 6px; border-radius: 5px; font-size: 12px; color: #93c5fd; }
+    /* Cloner & Added Voices */
+    .cloner-top { display: grid; grid-template-columns: 1fr 1fr; gap: 13px; }
+    .text-in, textarea.text-in {
+      width: 100%; padding: 9px 11px; border-radius: 10px;
+      background: #0f172a; color: var(--text); border: 1px solid var(--border);
+      font-family: inherit; font-size: 12.5px; outline: none;
+    }
+    .text-in:focus { border-color: var(--accent); }
+    textarea.text-in { min-height: 76px; resize: vertical; }
+    .added-voices-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 10px; }
+    .added-card {
+      background: var(--surface); border: 1px solid var(--border);
+      border-radius: 13px; padding: 12px; display: flex; flex-direction: column; gap: 8px;
+    }
+    .added-card.active {
+      border-color: #10b981;
+      background: linear-gradient(160deg, rgba(16,185,129,0.18), rgba(17,24,39,0.95));
+      box-shadow: 0 0 0 1px #10b981;
+    }
+    .added-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .btn-xs {
+      border: 1px solid var(--border); cursor: pointer; border-radius: 8px;
+      padding: 5px 9px; font-size: 11px; font-weight: 600;
+      background: rgba(255,255,255,0.08); color: #e2e8f0;
+    }
+    .btn-xs:hover { background: rgba(255,255,255,0.16); }
+    .btn-xs.primary { background: #2563eb; border-color: transparent; color: #fff; }
+    .btn-xs.green { background: #16a34a; border-color: transparent; color: #fff; }
+    .btn-xs.danger { background: rgba(239,68,68,0.18); color: #fca5a5; border-color: rgba(239,68,68,0.35); }
+    .btn-primary {
+      border: none; cursor: pointer; border-radius: 10px; padding: 10px 16px;
+      font-weight: 700; font-size: 13px; color: #fff;
+      background: linear-gradient(135deg, #2563eb, #7c3aed);
+    }
+    .btn-primary:disabled { opacity: 0.55; cursor: wait; }
     @media (max-width: 780px) {
+      .voices-grid, .added-voices-grid { grid-template-columns: repeat(2, 1fr); }
+      .mid-grid, .routing-grid, .guide-grid, .cloner-top { grid-template-columns: 1fr; }
+    }
       .voices-grid, .mid-grid, .routing-grid, .guide-grid { grid-template-columns: 1fr; }
     }
   </style>
@@ -296,6 +334,7 @@
 
     <div class="tabs">
       <button class="tab-btn active" data-tab="studio">Voice Studio</button>
+      <button class="tab-btn" data-tab="cloner">Added Voices &amp; Hinglish Clone</button>
       <button class="tab-btn" data-tab="guide">Auto-Switch Setup (Discord · WhatsApp · Telegram · Phone)</button>
     </div>
 
@@ -420,6 +459,77 @@
       </div>
     </section>
 
+    <section id="tab-cloner" class="tab-panel">
+      <div class="cloner-top">
+        <div class="card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="card-title">Clone Sample Voice (Seed-VC · Exact Ditto)</div>
+            <span id="clonerDeviceBadge" style="font-size:11px;color:#86efac;font-weight:600;">Intel Arc XPU</span>
+          </div>
+          <div class="field">
+            <label>Voice Name</label>
+            <input id="cloneName" class="text-in" type="text" placeholder="e.g. Friend Hindi Voice" />
+          </div>
+          <div class="field">
+            <label>Upload Clean Hindi Voice Sample (3–12s WAV/MP3/OGG)</label>
+            <input id="cloneFile" class="text-in" type="file" accept="audio/*,.wav,.mp3,.ogg,.m4a,.flac" />
+          </div>
+          <div class="field">
+            <label>Optional Sample Transcript (leave blank to auto-detect with Whisper)</label>
+            <input id="cloneRefText" class="text-in" type="text" placeholder="Optional: what is spoken in the sample clip" />
+          </div>
+          <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
+            <label class="switch-lbl"><input id="cloneConsent" type="checkbox" checked /> I have speaker consent</label>
+            <div class="chunk-pills" id="seedStepsPills">
+              <button class="chunk-pill active" data-steps="4">Fast Call (4)</button>
+              <button class="chunk-pill" data-steps="6">Ditto HD (6)</button>
+            </div>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;">
+            <button id="addTempVoiceBtn" class="btn-primary" style="flex:1;">+ Use Temporarily</button>
+            <button id="addPermVoiceBtn" class="btn-primary" style="flex:1;background:linear-gradient(135deg,#059669,#2563eb);">★ Save Permanently</button>
+            <button id="recMicSampleBtn" class="btn-sm" title="Record 5 seconds from your mic cleanly">● Rec 5s Mic</button>
+          </div>
+          <div id="cloneStatusTxt" style="font-size:12px;color:var(--muted);"></div>
+        </div>
+
+        <div class="card">
+          <div class="card-title">Hinglish Text → Exact Same Voice Message (F5-Hindi)</div>
+          <div class="field">
+            <label>Target Added Voice</label>
+            <select id="ttsVoiceSelect"></select>
+          </div>
+          <div class="field">
+            <label>Type Hinglish / Hindi Message</label>
+            <textarea id="ttsText" class="text-in" placeholder="Yaar aaj call pe milte hain, bahut urgent baat karni hai!"></textarea>
+          </div>
+          <div class="slider-row">
+            <span>Speed</span>
+            <input id="ttsSpeedSlider" type="range" min="0.8" max="1.25" step="0.05" value="1.0" />
+            <span id="ttsSpeedVal" class="slider-val">1.00x</span>
+          </div>
+          <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+            <button id="genTtsBtn" class="btn-primary" style="flex:1;">Generate Hinglish Voice Message</button>
+            <label class="switch-lbl"><input id="ttsSendCallCheck" type="checkbox" /> Auto-send to Call</label>
+          </div>
+          <div id="ttsStatusTxt" style="font-size:12px;color:var(--muted);"></div>
+          <audio id="ttsPlayer" controls style="width:100%;height:34px;display:none;"></audio>
+          <div id="ttsActionsRow" style="display:none;gap:8px;flex-wrap:wrap;">
+            <button id="playTtsCallBtn" class="btn-sm green">▶ Play / Send into Active Call</button>
+            <a id="dlTtsLink" href="/api/cloner/tts-audio" download="hinglish_voice_message.wav" class="btn-sm" style="text-decoration:none;">⬇ Download WAV</a>
+          </div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <div class="card-title">Added Voices (Temporary &amp; Saved Permanent)</div>
+          <span style="font-size:11.5px;color:var(--muted);">Temporary voices auto-delete when app closes</span>
+        </div>
+        <div id="addedVoicesList" class="added-voices-grid"></div>
+      </div>
+    </section>
+
     <section id="tab-guide" class="tab-panel">
       <div class="guide-grid">
         <div class="guide-card">
@@ -522,11 +632,13 @@
       $("#pitchSlider").value = pitch;
       $("#pitchVal").textContent = `${pitch >= 0 ? "+" : ""}${Number(pitch).toFixed(1)} st`;
       $("#formantSlider").value = formant;
-      $("#formantSlider").disabled = mode === "indian_female_ai" || (mode === "genz_cutie" && state?.rvc_status === "ready");
+      $("#formantSlider").disabled = mode === "indian_female_ai" || mode.startsWith("clone:") || (mode === "genz_cutie" && state?.rvc_status === "ready");
+      $("#pitchSlider").disabled = mode.startsWith("clone:");
       $("#formantVal").textContent = `${formant >= 0 ? "+" : ""}${Number(formant).toFixed(1)} st`;
       $("#gateSlider").value = gateDb;
       $("#gateVal").textContent = `${Math.round(gateDb)} dB`;
       $$(".chunk-pill").forEach((p) => p.classList.toggle("active", Number(p.dataset.ms) === Number(blockMs)));
+      renderAddedVoicesUI();
     }
 
     function updateAiBadge(status, provider) {
@@ -712,8 +824,208 @@
       ws.onclose = () => setTimeout(connectWS, 1000);
     }
 
+    let clonedVoices = [];
+
+    function renderAddedVoicesUI() {
+      const box = $("#addedVoicesList");
+      const sel = $("#ttsVoiceSelect");
+      if (!box || !sel) return;
+      const prevSel = sel.value;
+      sel.innerHTML = "";
+      if (clonedVoices.length === 0) {
+        box.innerHTML = '<div style="grid-column:1/-1;color:var(--muted);font-size:12.5px;">No cloned voices added yet. Upload a 3–12s Hindi audio clip or click Rec 5s Mic above.</div>';
+        sel.innerHTML = '<option value="">Add a sample voice first...</option>';
+        return;
+      }
+      box.innerHTML = "";
+      clonedVoices.forEach((v) => {
+        const isActive = state?.mode === `clone:${v.voice_id}`;
+        const opt = document.createElement("option");
+        opt.value = v.voice_id;
+        opt.textContent = `${v.name} (${v.permanent ? "Saved" : "Temp"} · ${v.duration_sec}s)`;
+        sel.appendChild(opt);
+
+        const card = document.createElement("div");
+        card.className = "added-card" + (isActive ? " active" : "");
+        card.innerHTML = `
+          <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;">
+            <span class="v-badge" style="background:${v.permanent ? 'rgba(16,185,129,0.2)' : 'rgba(245,158,11,0.2)'};color:${v.permanent ? '#6ee7b7' : '#fcd34d'};">
+              ${v.permanent ? "Saved Permanent" : "Temp · Session"}
+            </span>
+            <span style="font-size:11px;color:var(--muted);">${v.duration_sec}s</span>
+          </div>
+          <div class="v-title">${v.name.replace(/</g, "&lt;")}</div>
+          <div class="added-actions">
+            <button class="btn-xs primary act-use">${isActive ? "✓ Active Live" : "Use in Calls"}</button>
+            <button class="btn-xs act-tts">TTS</button>
+            <button class="btn-xs act-play">▶</button>
+            ${v.permanent ? "" : '<button class="btn-xs green act-perm">Save ★</button>'}
+            <button class="btn-xs danger act-del">✕</button>
+          </div>
+        `;
+        card.querySelector(".act-use").onclick = async () => {
+          try {
+            const res = await api("/api/mode", "POST", { mode: `clone:${v.voice_id}` });
+            state.mode = res.mode;
+            updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
+          } catch (e) { alert(e.message); }
+        };
+        card.querySelector(".act-tts").onclick = () => { sel.value = v.voice_id; };
+        card.querySelector(".act-play").onclick = () => {
+          new Audio(`/api/cloner/sample/${v.voice_id}?t=${Date.now()}`).play().catch(() => {});
+        };
+        const permBtn = card.querySelector(".act-perm");
+        if (permBtn) {
+          permBtn.onclick = async () => {
+            try {
+              const r = await api("/api/cloner/make-permanent", "POST", { voice_id: v.voice_id });
+              clonedVoices = r.voices;
+              if (state) state.mode = r.mode;
+              renderAddedVoicesUI();
+            } catch (e) { alert(e.message); }
+          };
+        }
+        card.querySelector(".act-del").onclick = async () => {
+          try {
+            const r = await api("/api/cloner/delete", "POST", { voice_id: v.voice_id });
+            clonedVoices = r.voices;
+            if (state) state.mode = r.mode;
+            updateModeUI(r.mode, state?.pitch || 0, state?.formant || 0, state?.gate_db || -52, state?.block_ms || 200);
+          } catch (e) { alert(e.message); }
+        };
+        box.appendChild(card);
+      });
+      if (prevSel && clonedVoices.some((v) => v.voice_id === prevSel)) sel.value = prevSel;
+    }
+
+    async function loadClonedVoices() {
+      try {
+        const res = await api("/api/cloner/voices");
+        clonedVoices = res.voices || [];
+        if ($("#clonerDeviceBadge") && res.device) $("#clonerDeviceBadge").textContent = res.device;
+        renderAddedVoicesUI();
+      } catch (_) {}
+    }
+
+    async function uploadClonedVoice(permanent) {
+      if (!$("#cloneConsent").checked) {
+        alert("Please confirm you have speaker consent first.");
+        return;
+      }
+      const file = $("#cloneFile").files[0];
+      if (!file) {
+        alert("Select a Hindi/voice audio sample first, or click Rec 5s Mic.");
+        return;
+      }
+      const status = $("#cloneStatusTxt");
+      const activeStepBtn = $("#seedStepsPills .chunk-pill.active");
+      const steps = activeStepBtn ? Number(activeStepBtn.dataset.steps) : 4;
+      const fd = new FormData();
+      fd.append("audio", file);
+      fd.append("name", $("#cloneName").value.trim() || file.name.replace(/\.[^.]+$/, ""));
+      fd.append("permanent", permanent ? "true" : "false");
+      fd.append("ref_text", $("#cloneRefText").value.trim());
+      fd.append("steps", String(steps));
+      try {
+        $("#addTempVoiceBtn").disabled = true;
+        $("#addPermVoiceBtn").disabled = true;
+        status.textContent = "Loading Seed-VC on Intel Arc XPU & extracting exact voice fingerprint...";
+        const resp = await fetch("/api/cloner/add", { method: "POST", body: fd });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "Clone failed");
+        clonedVoices = data.voices;
+        if (state) state.mode = data.mode;
+        updateModeUI(data.mode, 0, 0, -54, state?.block_ms || 200);
+        $("#ttsVoiceSelect").value = data.voice;
+        status.textContent = `Cloned & activated! Start Voice Changer or generate Hinglish messages below.`;
+      } catch (e) {
+        status.textContent = `Error: ${e.message}`;
+      } finally {
+        $("#addTempVoiceBtn").disabled = false;
+        $("#addPermVoiceBtn").disabled = false;
+      }
+    }
+
+    $("#addTempVoiceBtn").addEventListener("click", () => uploadClonedVoice(false));
+    $("#addPermVoiceBtn").addEventListener("click", () => uploadClonedVoice(true));
+    $("#seedStepsPills").querySelectorAll(".chunk-pill").forEach((b) => {
+      b.addEventListener("click", async () => {
+        $("#seedStepsPills").querySelectorAll(".chunk-pill").forEach((x) => x.classList.remove("active"));
+        b.classList.add("active");
+        await api("/api/cloner/quality", "POST", { steps: Number(b.dataset.steps) }).catch(() => {});
+      });
+    });
+
+    $("#recMicSampleBtn").addEventListener("click", async () => {
+      const status = $("#cloneStatusTxt");
+      const fd = new FormData();
+      fd.append("name", $("#cloneName").value.trim() || "Recorded Voice");
+      fd.append("permanent", "false");
+      fd.append("seconds", "5");
+      try {
+        $("#recMicSampleBtn").disabled = true;
+        status.textContent = "Speak clearly into your mic for 5 seconds...";
+        const resp = await fetch("/api/cloner/record-mic", { method: "POST", body: fd });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.detail || "Mic record failed");
+        clonedVoices = data.voices;
+        if (state) state.mode = data.mode;
+        updateModeUI(data.mode, 0, 0, -54, state?.block_ms || 200);
+        $("#ttsVoiceSelect").value = data.voice;
+        status.textContent = "5s mic sample captured & cloned temporarily! Click Save ★ to keep permanently.";
+      } catch (e) {
+        status.textContent = `Error: ${e.message}`;
+      } finally {
+        $("#recMicSampleBtn").disabled = false;
+      }
+    });
+
+    $("#ttsSpeedSlider").addEventListener("input", (e) => {
+      $("#ttsSpeedVal").textContent = `${Number(e.target.value).toFixed(2)}x`;
+    });
+
+    $("#genTtsBtn").addEventListener("click", async () => {
+      const vid = $("#ttsVoiceSelect").value;
+      const txt = $("#ttsText").value.trim();
+      if (!vid) { alert("Add/select a cloned voice first."); return; }
+      if (!txt) { alert("Enter Hinglish or Hindi text first."); return; }
+      const status = $("#ttsStatusTxt");
+      try {
+        $("#genTtsBtn").disabled = true;
+        status.textContent = "Generating ditto Hinglish voice message on F5-Hindi (Intel Arc XPU)...";
+        const res = await api("/api/cloner/tts", "POST", {
+          voice_id: vid,
+          text: txt,
+          ref_text: $("#cloneRefText").value.trim(),
+          speed: parseFloat($("#ttsSpeedSlider").value),
+          nfe_step: 24,
+          play_in_call: $("#ttsSendCallCheck").checked,
+        });
+        const player = $("#ttsPlayer");
+        player.src = res.audio_url;
+        player.style.display = "block";
+        $("#ttsActionsRow").style.display = "flex";
+        player.play().catch(() => {});
+        status.textContent = `Ready (${res.duration_sec}s generated in ${res.elapsed_sec}s) · ${res.normalized_text}`;
+      } catch (e) {
+        status.textContent = `Error: ${e.message}`;
+      } finally {
+        $("#genTtsBtn").disabled = false;
+      }
+    });
+
+    $("#playTtsCallBtn").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/cloner/play-call", "POST");
+        $("#ttsStatusTxt").textContent = res.mode === "call_injected"
+          ? `Playing ${res.duration_sec}s message directly into active call!`
+          : `Playing ${res.duration_sec}s preview on speakers (start Voice Changer to inject into live call).`;
+      } catch (e) { alert(e.message); }
+    });
+
     (async () => {
       const s = await api("/api/state");
+      await loadClonedVoices();
       renderState(s);
       connectWS();
     })();
