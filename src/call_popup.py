@@ -184,6 +184,8 @@ class CallOverlayManager:
                         sub_lbl.configure(text="Mic is on Normal Mic. Switch this call to ddvoicechanger (CABLE)?")
                         pills_frame.pack(fill="x", pady=(0, 8))
                         _select_pill(cur_mode if cur_mode in mode_btns else "deep_bass")
+                        if cur_mode not in mode_btns:
+                            self._selected_mode = cur_mode
                         primary_btn.configure(
                             text="Switch to CABLE", bg="#16a34a", activebackground="#15803d",
                             command=lambda: self._on_switch_cable(self._selected_mode),

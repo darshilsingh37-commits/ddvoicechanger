@@ -76,13 +76,16 @@ class HinglishTtsEngine:
                 )
 
             self.status = "loading"
-            vocab_map, vocab_size = get_tokenizer(str(vocab), "custom")
+            vocab_lines = vocab.read_text(encoding="utf-8").splitlines()
+            vocab_map = {ch: i for i, ch in enumerate(vocab_lines)}
+            vocab_size = len(vocab_map)
             backbone = DiT(
                 dim=768,
                 depth=18,
                 heads=12,
                 ff_mult=2,
                 text_dim=512,
+                text_mask_padding=False,
                 conv_layers=4,
                 mel_dim=100,
                 text_num_embeds=vocab_size,
@@ -102,12 +105,21 @@ class HinglishTtsEngine:
                 vocab_char_map=vocab_map,
             )
             raw_sd = load_file(str(ckpt))
-            cleaned = {k[10:]: v for k, v in raw_sd.items() if k.startswith("ema_model.")}
-            cfm.load_state_dict(cleaned, strict=False)
+            cleaned = {
+                k[10:]: v
+                for k, v in raw_sd.items()
+                if k.startswith("ema_model.")
+                and k
+                not in (
+                    "ema_model.mel_spec.mel_stft.mel_scale.fb",
+                    "ema_model.mel_spec.mel_stft.spectrogram.window",
+                )
+            }
+            cfm.load_state_dict(cleaned, strict=True)
             dtype = torch.float16 if self.use_half else torch.float32
             cfm = cfm.to(device=self.device, dtype=dtype).eval()
 
-            vocoder = Vocos.from_pretrained("charactr/vocos-mel-24khz").to(self.device).eval()
+            vocoder = Vocos.from_pretrained("charactr/vocos-mel-24khz").to(device=self.device, dtype=torch.float32).eval()
 
             self._vocab_map = vocab_map
             self._cfm = cfm
@@ -140,7 +152,8 @@ class HinglishTtsEngine:
         max_samples = int(target_sr * max_sec)
         if len(wav) > max_samples:
             wav = wav[:max_samples]
-        return wav
+        pad_tail = np.zeros(int(target_sr * 0.05), dtype=np.float32)
+        return np.concatenate([wav, pad_tail])
 
     def transcribe_hindi(self, audio_path: str | Path) -> str:
         """Auto-transcribe uploaded reference audio into Devanagari Hindi via Whisper."""
@@ -157,7 +170,8 @@ class HinglishTtsEngine:
         if not self._vocab_map:
             vocab_file = self.f5_dir / "vocab.txt"
             if vocab_file.exists():
-                self._vocab_map, _ = get_tokenizer(str(vocab_file), "custom")
+                vocab_lines = vocab_file.read_text(encoding="utf-8").splitlines()
+                self._vocab_map = {ch: i for i, ch in enumerate(vocab_lines)}
         if not self._vocab_map:
             return text
         filtered = "".join(ch for ch in text if ch in self._vocab_map)
@@ -216,54 +230,48 @@ class HinglishTtsEngine:
 
         if not ref_text_norm:
             ref_text_norm = "नमस्ते।"
+        if ref_text_norm[-1] not in ("।", ".", "!", "?"):
+            ref_text_norm += "।"
 
         gen_text_norm = self._filter_vocab(to_unified_devanagari(text))
         if not gen_text_norm:
             raise ValueError("Could not normalize text into speakable Hindi/Hinglish characters.")
+        if gen_text_norm[-1] not in ("।", ".", "!", "?"):
+            gen_text_norm += "।"
 
         rms = float(np.sqrt(np.mean(ref_wav * ref_wav) + 1e-12))
-        target_rms = 0.12
+        target_rms = 0.1
         ref_scaled = ref_wav * (target_rms / rms) if rms < target_rms else ref_wav
-        dtype = torch.float16 if self.use_half else torch.float32
-        ref_t = torch.from_numpy(ref_scaled).to(device=self.device, dtype=dtype).unsqueeze(0)
+        ref_t = torch.from_numpy(ref_scaled).to(device=self.device, dtype=torch.float32).unsqueeze(0)
         ref_frames = ref_t.shape[-1] // 256
-        ref_chars = max(4, sum(1 for c in ref_text_norm if not c.isspace()))
+        ref_bytes = max(4, len(ref_text_norm.encode("utf-8")))
+        spd = max(0.65, min(1.5, float(speed)))
 
         chunks = self._split_chunks(gen_text_norm)
         rendered: list[np.ndarray] = []
 
         with self._lock:
             for ch_text in chunks:
-                gen_chars = max(2, sum(1 for c in ch_text if not c.isspace()))
-                # Script-agnostic character duration sizing + small tail cushion
-                est_gen_frames = int(round((ref_frames / ref_chars) * gen_chars / max(0.65, min(1.5, speed)))) + 18
-                total_dur = max(ref_frames + 32, ref_frames + est_gen_frames)
+                gen_bytes = max(2, len(ch_text.encode("utf-8")))
+                local_spd = spd * 0.35 if gen_bytes < 10 else spd
+                est_gen_frames = int(round((ref_frames / ref_bytes) * gen_bytes / local_spd)) + 4
+                total_dur = max(ref_frames + 24, ref_frames + est_gen_frames)
                 combined = list(ref_text_norm + " " + ch_text)
 
                 with torch.inference_mode():
-                    if self.use_half:
-                        with torch.autocast(self.device.type, dtype=torch.float16):
-                            mel_out, _ = self._cfm.sample(
-                                cond=ref_t,
-                                text=[combined],
-                                duration=total_dur,
-                                steps=int(nfe_step),
-                                cfg_strength=2.0,
-                                sway_sampling_coef=-1.0,
-                            )
-                    else:
-                        mel_out, _ = self._cfm.sample(
-                            cond=ref_t,
-                            text=[combined],
-                            duration=total_dur,
-                            steps=int(nfe_step),
-                            cfg_strength=2.0,
-                            sway_sampling_coef=-1.0,
-                        )
+                    mel_out, _ = self._cfm.sample(
+                        cond=ref_t,
+                        text=[combined],
+                        duration=total_dur,
+                        steps=int(nfe_step),
+                        cfg_strength=2.0,
+                        sway_sampling_coef=-1.0,
+                    )
                     mel_gen = mel_out[:, ref_frames:, :].permute(0, 2, 1).float()
                     wav_chunk = self._vocoder.decode(mel_gen).squeeze().detach().cpu().numpy().astype(np.float32)
 
-                # Trim tiny fade edges & remove sub-80Hz DC rumble
+                if rms < target_rms:
+                    wav_chunk = wav_chunk * (rms / target_rms)
                 if len(wav_chunk) > 480:
                     fade = np.linspace(0.0, 1.0, 240, dtype=np.float32)
                     wav_chunk[:240] *= fade

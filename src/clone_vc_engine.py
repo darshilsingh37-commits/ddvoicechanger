@@ -239,6 +239,42 @@ class SeedVCCloneEngine:
             self._w2v_ext = w2v_ext
             self._w2v = w2v
             self._loaded = True
+            self._warmup_unlocked()
+
+    def _warmup_unlocked(self) -> None:
+        """Pre-compile XPU kernels at fixed window shape so first live mic block never stalls."""
+        try:
+            win_16k = np.zeros(int((self.ctx_ms + self.block_ms + self.pad_ms) * 16), dtype=np.float32)
+            pf = int(2.2 * self.target_sr // self.hop_length)
+            dummy_mel = torch.zeros((1, 80, pf), device=self.device, dtype=torch.float32)
+            dummy_cond = torch.zeros((1, pf, 384), device=self.device, dtype=torch.float32)
+            dummy_style = torch.zeros((1, 192), device=self.device, dtype=torch.float32)
+            tlen = int(len(win_16k) / 16000.0 * self.target_sr // self.hop_length)
+            dtype = torch.float16 if self.use_half else torch.float32
+            with torch.inference_mode():
+                with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.use_half):
+                    inp = self._w2v_ext([win_16k], return_tensors="pt", sampling_rate=16000).input_values.to(
+                        device=self.device, dtype=dtype
+                    )
+                    s_alt = self._w2v(inp).last_hidden_state.float()
+                    cond = self._smodel.length_regulator(
+                        s_alt, ylens=torch.LongTensor([tlen]).to(self.device), n_quantizers=3, f0=None
+                    )[0]
+                    cat_c = torch.cat([dummy_cond, cond], dim=1)
+                    vc_t = self._smodel.cfm.inference(
+                        cat_c,
+                        torch.LongTensor([cat_c.size(1)]).to(self.device),
+                        dummy_mel,
+                        dummy_style,
+                        None,
+                        n_timesteps=4,
+                        inference_cfg_rate=0.3,
+                    )
+                    _ = self._hift(vc_t[:, :, pf:].float())
+            if hasattr(torch, "xpu") and self.device.type == "xpu":
+                torch.xpu.synchronize()
+        except Exception:
+            pass
 
     def _extract_prompt(self, wav_path: Path) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         self.ensure_loaded()
@@ -246,7 +282,7 @@ class SeedVCCloneEngine:
 
         raw, _ = librosa.load(str(wav_path), sr=self.target_sr, mono=True)
         raw, _ = librosa.effects.trim(raw, top_db=28)
-        raw22 = np.asarray(raw[: self.target_sr * 5], dtype=np.float32)
+        raw22 = np.asarray(raw[: int(self.target_sr * 2.2)], dtype=np.float32)
         raw16 = signal.resample_poly(raw22, 16000, self.target_sr).astype(np.float32)
 
         ref22_t = torch.from_numpy(raw22).unsqueeze(0).to(self.device)
@@ -416,36 +452,22 @@ class SeedVCCloneEngine:
         style2, mel2, prompt_cond = self._get_prompt_tensors(voice_id)
         assert self._w2v_ext is not None and self._w2v is not None and self._smodel is not None and self._hift is not None
 
+        # Keep prompt under ~2.2s (190 frames) so live Diffusion stays well inside real-time block budget
+        max_pf = int(2.2 * self.target_sr // self.hop_length)
+        if mel2.size(2) > max_pf:
+            mel2 = mel2[:, :, :max_pf]
+            prompt_cond = prompt_cond[:, :max_pf, :]
+
         pad_right_16k = int(self.pad_ms * 16)
         x16_pad = np.pad(audio_16k, (0, pad_right_16k), mode="constant")
         target_len = int(len(x16_pad) / 16000.0 * self.target_sr // self.hop_length)
+        cfg_rate = 0.3 if steps <= 4 else 0.0
 
         with torch.inference_mode():
             dtype = torch.float16 if self.use_half else torch.float32
-            if self.use_half:
-                with torch.autocast(self.device.type, dtype=torch.float16):
-                    inp = self._w2v_ext([x16_pad], return_tensors="pt", sampling_rate=16000).input_values.to(
-                        device=self.device, dtype=dtype
-                    )
-                    s_alt = self._w2v(inp).last_hidden_state.float()
-                    cond = self._smodel.length_regulator(
-                        s_alt, ylens=torch.LongTensor([target_len]).to(self.device), n_quantizers=3, f0=None
-                    )[0]
-                    cat_c = torch.cat([prompt_cond, cond], dim=1)
-                    vc_t = self._smodel.cfm.inference(
-                        cat_c,
-                        torch.LongTensor([cat_c.size(1)]).to(self.device),
-                        mel2,
-                        style2,
-                        None,
-                        n_timesteps=steps,
-                        inference_cfg_rate=0.7,
-                    )
-                    vc_t = vc_t[:, :, mel2.size(2) :]
-                    vc_w = self._hift(vc_t.float()).squeeze()
-            else:
+            with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.use_half):
                 inp = self._w2v_ext([x16_pad], return_tensors="pt", sampling_rate=16000).input_values.to(
-                    device=self.device
+                    device=self.device, dtype=dtype
                 )
                 s_alt = self._w2v(inp).last_hidden_state.float()
                 cond = self._smodel.length_regulator(
@@ -459,7 +481,7 @@ class SeedVCCloneEngine:
                     style2,
                     None,
                     n_timesteps=steps,
-                    inference_cfg_rate=0.7,
+                    inference_cfg_rate=cfg_rate,
                 )
                 vc_t = vc_t[:, :, mel2.size(2) :]
                 vc_w = self._hift(vc_t.float()).squeeze()

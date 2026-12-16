@@ -372,6 +372,14 @@
         </button>
       </div>
 
+      <div class="card" id="studioClonedCard" style="padding: 12px 15px;">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:8px;">
+          <div class="card-title" style="margin:0;">Cloned Voices (Added to Voice Changer)</div>
+          <button id="jumpClonerBtn" class="btn-sm" style="padding:5px 11px;font-size:11.5px;">+ Add / Clone Voice</button>
+        </div>
+        <div id="studioClonedGrid" class="added-voices-grid"></div>
+      </div>
+
       <div class="mid-grid">
         <div class="card">
           <div style="display:flex;align-items:center;justify-content:space-between;">
@@ -584,6 +592,7 @@
 
     function renderState(s) {
       state = s;
+      if (Array.isArray(s.cloned_voices)) clonedVoices = s.cloned_voices;
       $("#speakerAlert").classList.toggle("show", !!s.default_output_is_virtual);
       $("#defOutName").textContent = s.default_output_name || "CABLE Input";
       $("#vbcableAlert").classList.toggle("show", !s.vbcable_installed);
@@ -622,12 +631,19 @@
       btn.classList.toggle("running", running);
       btn.textContent = running ? "■ Stop & Restore Mic" : "▶ Start Voice Changer";
       dot.classList.toggle("live", running);
+      let activeCloneName = "";
+      if (state?.mode && state.mode.startsWith("clone:")) {
+        const vid = state.mode.slice(6);
+        const found = (clonedVoices || []).find((v) => v.voice_id === vid);
+        activeCloneName = found ? ` · Clone: ${found.name}` : " · Cloned Voice";
+      }
       txt.textContent = running
-        ? (appName ? `Live on ${appName} · CABLE Active` : "Live · Transforming Voice")
-        : "Standby · Normal Mic";
+        ? (appName ? `Live on ${appName} · CABLE Active${activeCloneName}` : `Live · Transforming Voice${activeCloneName}`)
+        : `Standby · Normal Mic${activeCloneName}`;
     }
 
     function updateModeUI(mode, pitch, formant, gateDb, blockMs) {
+      renderAddedVoicesUI();
       $$(".voice-card").forEach((c) => c.classList.toggle("active", c.dataset.mode === mode));
       $("#pitchSlider").value = pitch;
       $("#pitchVal").textContent = `${pitch >= 0 ? "+" : ""}${Number(pitch).toFixed(1)} st`;
@@ -638,7 +654,7 @@
       $("#gateSlider").value = gateDb;
       $("#gateVal").textContent = `${Math.round(gateDb)} dB`;
       $$(".chunk-pill").forEach((p) => p.classList.toggle("active", Number(p.dataset.ms) === Number(blockMs)));
-      renderAddedVoicesUI();
+      updateRunningUI(!!state?.running, state?.active_call_app || null);
     }
 
     function updateAiBadge(status, provider) {
@@ -828,22 +844,46 @@
 
     function renderAddedVoicesUI() {
       const box = $("#addedVoicesList");
+      const studioGrid = $("#studioClonedGrid");
       const sel = $("#ttsVoiceSelect");
       if (!box || !sel) return;
       const prevSel = sel.value;
       sel.innerHTML = "";
       if (clonedVoices.length === 0) {
         box.innerHTML = '<div style="grid-column:1/-1;color:var(--muted);font-size:12.5px;">No cloned voices added yet. Upload a 3–12s Hindi audio clip or click Rec 5s Mic above.</div>';
+        if (studioGrid) {
+          studioGrid.innerHTML = '<div style="grid-column:1/-1;color:var(--muted);font-size:12px;">No cloned voices added yet. Click "+ Add / Clone Voice" to add temporary or saved voices here.</div>';
+        }
         sel.innerHTML = '<option value="">Add a sample voice first...</option>';
         return;
       }
       box.innerHTML = "";
+      if (studioGrid) studioGrid.innerHTML = "";
       clonedVoices.forEach((v) => {
         const isActive = state?.mode === `clone:${v.voice_id}`;
         const opt = document.createElement("option");
         opt.value = v.voice_id;
         opt.textContent = `${v.name} (${v.permanent ? "Saved" : "Temp"} · ${v.duration_sec}s)`;
         sel.appendChild(opt);
+
+        if (studioGrid) {
+          const sCard = document.createElement("button");
+          sCard.className = "voice-card ai" + (isActive ? " active" : "");
+          sCard.dataset.mode = `clone:${v.voice_id}`;
+          sCard.innerHTML = `
+            <span class="v-badge">${v.permanent ? "Cloned · Saved" : "Cloned · Temp"} · ${v.duration_sec}s</span>
+            <div class="v-title">${v.name.replace(/</g, "&lt;")}</div>
+            <div class="v-desc">${isActive ? "✓ Active in Voice Changer" : "Click to switch voice live"}</div>
+          `;
+          sCard.onclick = async () => {
+            try {
+              const res = await api("/api/mode", "POST", { mode: `clone:${v.voice_id}` });
+              if (state) state.mode = res.mode;
+              updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
+            } catch (e) { alert(e.message); }
+          };
+          studioGrid.appendChild(sCard);
+        }
 
         const card = document.createElement("div");
         card.className = "added-card" + (isActive ? " active" : "");
@@ -946,6 +986,9 @@
       }
     }
 
+    $("#jumpClonerBtn").addEventListener("click", () => {
+      document.querySelector('.tab-btn[data-tab="cloner"]')?.click();
+    });
     $("#addTempVoiceBtn").addEventListener("click", () => uploadClonedVoice(false));
     $("#addPermVoiceBtn").addEventListener("click", () => uploadClonedVoice(true));
     $("#seedStepsPills").querySelectorAll(".chunk-pill").forEach((b) => {

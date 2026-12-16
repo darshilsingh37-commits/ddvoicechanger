@@ -512,6 +512,8 @@ def get_state() -> dict:
     return {
         "running": STATE.router.running,
         "mode": STATE.mode,
+        "mode_label": STATE.get_mode_label(STATE.mode),
+        "cloned_voices": _serialize_voices(),
         "pitch": STATE.pitch,
         "formant": STATE.formant,
         "gate_db": STATE.gate_db,
@@ -553,7 +555,14 @@ def set_mode(req: ModeReq) -> dict:
             STATE.overlay.show_active_pill(STATE.active_call_app, STATE.get_mode_label(STATE.mode))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
-    return {"ok": True, "mode": STATE.mode, "pitch": STATE.pitch, "formant": STATE.formant, "gate_db": STATE.gate_db}
+    return {
+        "ok": True,
+        "mode": STATE.mode,
+        "mode_label": STATE.get_mode_label(STATE.mode),
+        "pitch": STATE.pitch,
+        "formant": STATE.formant,
+        "gate_db": STATE.gate_db,
+    }
 
 
 @app.post("/api/params")
