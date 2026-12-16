@@ -29,7 +29,7 @@ import torch
 import torchaudio
 import yaml
 
-from src.audio_io import load_clean_audio, pick_torch_device
+from src.audio_io import configure_laptop_threads, load_clean_audio, pick_torch_device, prepare_short_prompt
 
 _pick_device = pick_torch_device
 
@@ -162,11 +162,13 @@ class SeedVCCloneEngine:
                     shutil.rmtree(p.ref_wav_path.parent, ignore_errors=True)
             if self.active_voice_id in to_del:
                 self.active_voice_id = None
+            shutil.rmtree(self.voices_dir / "_analysis", ignore_errors=True)
 
     def ensure_loaded(self) -> None:
         with self._lock:
             if self._loaded:
                 return
+            configure_laptop_threads()
             if not hasattr(torch.jit, "script"):
                 torch.jit.script = lambda fn=None, *a, **kw: (fn if callable(fn) else (lambda f: f))
 
@@ -275,10 +277,12 @@ class SeedVCCloneEngine:
         self.ensure_loaded()
         assert self._w2v_ext is not None and self._w2v is not None and self._camp is not None and self._smodel is not None
 
-        raw22 = load_clean_audio(wav_path, target_sr=self.target_sr, min_sec=0.8, max_sec=2.2, trim_db=28.0)
-        raw16 = signal.resample_poly(raw22, 16000, self.target_sr).astype(np.float32)
+        raw22 = load_clean_audio(wav_path, target_sr=self.target_sr, min_sec=0.45, max_sec=2.2, trim_db=30.0)
+        # For very short clips (< 1.4s), give Seed-VC DiT smoother prompt length while keeping timbre exact
+        raw22_ctx, _ = prepare_short_prompt(raw22, self.target_sr, min_target_sec=1.55)
+        raw16 = signal.resample_poly(raw22_ctx, 16000, self.target_sr).astype(np.float32)
 
-        ref22_t = torch.from_numpy(raw22).unsqueeze(0).to(self.device)
+        ref22_t = torch.from_numpy(raw22_ctx).unsqueeze(0).to(self.device)
         ref16_cpu = torch.from_numpy(raw16).unsqueeze(0)
 
         with torch.inference_mode():
@@ -340,7 +344,10 @@ class SeedVCCloneEngine:
         prompt_pt = vdir / "seed_prompt.pt"
 
         try:
-            wav = load_clean_audio(sample_path, target_sr=24000, min_sec=1.0, max_sec=10.0, trim_db=28.0)
+            wav = load_clean_audio(sample_path, target_sr=24000, min_sec=0.45, max_sec=10.0, trim_db=30.0)
+            # Clean sub-80Hz laptop mic hum/rumble cleanly
+            sos_hp = signal.butter(2, 80.0, btype="highpass", fs=24000, output="sos")
+            wav = signal.sosfilt(sos_hp, wav.astype(np.float64)).astype(np.float32)
         except Exception:
             shutil.rmtree(vdir, ignore_errors=True)
             raise

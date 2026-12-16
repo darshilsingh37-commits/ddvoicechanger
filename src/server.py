@@ -46,12 +46,14 @@ from src.audio_router import (
     restore_windows_speaker_default,
     set_cable_as_default_mic,
 )
+from src.audio_io import configure_laptop_threads
 from src.call_monitor import CallMonitor
 from src.call_popup import CallOverlayManager
 from src.clone_vc_engine import SeedVCCloneEngine
 from src.dsp_engine import DSP_PRESETS, DSPEngine, DSPPreset
 from src.hinglish_tts_engine import HinglishTtsEngine
 from src.rvc_engine import RVCOnnxEngine
+from src.speaker_diarizer import SpeakerDiarizer
 from src.world_engine import WorldFemaleEngine
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
@@ -71,10 +73,12 @@ MODE_LABELS = {
 
 class EngineState:
     def __init__(self) -> None:
+        configure_laptop_threads()
         self.router = AudioRouter()
         self.dsp = DSPEngine(sample_rate=48000)
         self.world_female = WorldFemaleEngine()
         self.clone_vc = SeedVCCloneEngine(ROOT_DIR)
+        self.diarizer = SpeakerDiarizer(ROOT_DIR)
         self.hinglish_tts = HinglishTtsEngine(MODELS_DIR)
         self.last_tts_wav_path = ROOT_DIR / "voices" / "_last_hinglish_msg.wav"
         self.rvc: RVCOnnxEngine | None = None
@@ -728,27 +732,84 @@ def torch_dev_name() -> str:
     return "Arc"
 
 
-@app.post("/api/cloner/add")
-async def add_cloned_voice(
+@app.post("/api/cloner/analyze")
+async def analyze_call_recording(
     audio: UploadFile = File(...),
-    name: str = Form("Custom Hindi Voice"),
-    permanent: bool = Form(False),
-    ref_text: str = Form(""),
-    steps: int = Form(4),
+    force_split: bool = Form(False),
 ) -> dict:
-    suffix = Path(audio.filename or "sample.wav").suffix or ".wav"
+    """Detect whether uploaded audio contains 1 speaker or 2 speakers (Voice A vs Voice B)."""
+    suffix = Path(audio.filename or "recording.wav").suffix or ".wav"
     with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
         tmp_path = Path(tmp.name)
         tmp.write(await audio.read())
     try:
+        res = STATE.diarizer.analyze_recording(tmp_path, force_split=force_split)
+        return {
+            "ok": True,
+            "analysis_id": res.analysis_id,
+            "total_duration_sec": res.total_duration_sec,
+            "two_speakers": res.two_speakers,
+            "separation_score": res.separation_score,
+            "reason": res.reason,
+            "candidates": [
+                {
+                    "key": c.key,
+                    "label": c.label,
+                    "hint": c.hint,
+                    "f0_hz": c.f0_hz,
+                    "duration_sec": c.duration_sec,
+                    "preview_url": f"/api/cloner/analysis-preview/{res.analysis_id}/{c.key}?t={int(time.time()*1000)}",
+                }
+                for c in res.candidates
+            ],
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    finally:
+        tmp_path.unlink(missing_ok=True)
+
+
+@app.get("/api/cloner/analysis-preview/{analysis_id}/{speaker_key}")
+def get_analysis_preview(analysis_id: str, speaker_key: str) -> FileResponse:
+    try:
+        wav_path = STATE.diarizer.get_candidate_path(analysis_id, speaker_key)
+    except FileNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc))
+    return FileResponse(wav_path, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/cloner/add")
+async def add_cloned_voice(
+    audio: UploadFile | None = File(None),
+    name: str = Form("Custom Hindi Voice"),
+    permanent: bool = Form(False),
+    ref_text: str = Form(""),
+    steps: int = Form(4),
+    analysis_id: str = Form(""),
+    speaker_key: str = Form("full"),
+) -> dict:
+    tmp_path: Path | None = None
+    try:
         STATE.clone_vc.update_config(diffusion_steps=steps)
-        prof = STATE.clone_vc.add_voice(name=name, sample_path=tmp_path, permanent=permanent, ref_text=ref_text)
+        if analysis_id.strip():
+            sample_src = STATE.diarizer.get_candidate_path(analysis_id.strip(), speaker_key.strip() or "full")
+        elif audio is not None:
+            suffix = Path(audio.filename or "sample.wav").suffix or ".wav"
+            with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+                tmp_path = Path(tmp.name)
+                tmp.write(await audio.read())
+            sample_src = tmp_path
+        else:
+            raise ValueError("Upload an audio sample or select an analyzed voice (Voice A / Voice B).")
+
+        prof = STATE.clone_vc.add_voice(name=name, sample_path=sample_src, permanent=permanent, ref_text=ref_text)
         STATE.apply_mode(f"clone:{prof.voice_id}")
         return {"ok": True, "voice": prof.voice_id, "voices": _serialize_voices(), "mode": STATE.mode}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     finally:
-        tmp_path.unlink(missing_ok=True)
+        if tmp_path is not None:
+            tmp_path.unlink(missing_ok=True)
 
 
 class VoiceIdReq(BaseModel):

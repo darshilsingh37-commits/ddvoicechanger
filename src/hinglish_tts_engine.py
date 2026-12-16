@@ -25,7 +25,7 @@ from vocos import Vocos
 
 from f5_tts.model import CFM, DiT
 
-from src.audio_io import load_clean_audio, pick_torch_device
+from src.audio_io import configure_laptop_threads, load_clean_audio, pick_torch_device
 from src.hinglish_normalizer import to_unified_devanagari
 
 _pick_device = pick_torch_device
@@ -68,6 +68,7 @@ class HinglishTtsEngine:
                 )
 
             self.status = "loading"
+            configure_laptop_threads()
             vocab_lines = vocab.read_text(encoding="utf-8").splitlines()
             vocab_map = {ch: i for i, ch in enumerate(vocab_lines)}
             vocab_size = len(vocab_map)
@@ -133,15 +134,17 @@ class HinglishTtsEngine:
 
     @staticmethod
     def load_clean_audio(audio_path: str | Path, target_sr: int = 24000, max_sec: float = 9.0) -> np.ndarray:
-        """Load arbitrary M4A/MP3/WAV/OGG/OPUS/FLAC, trim silences, cap max_sec, and add 50ms tail."""
-        return load_clean_audio(
+        """Load arbitrary M4A/MP3/WAV/OGG/OPUS/FLAC (even short 0.5-3s clips), denoise rumble, add clean tail."""
+        wav = load_clean_audio(
             audio_path,
             target_sr=target_sr,
-            min_sec=0.8,
+            min_sec=0.45,
             max_sec=max_sec,
-            trim_db=28.0,
-            pad_tail_ms=50,
+            trim_db=30.0,
+            pad_tail_ms=110,
         )
+        sos_hp = signal.butter(2, 80.0, btype="highpass", fs=target_sr, output="sos")
+        return signal.sosfilt(sos_hp, wav.astype(np.float64)).astype(np.float32)
 
     def transcribe_hindi(self, audio_path: str | Path) -> str:
         """Auto-transcribe uploaded reference audio into Devanagari Hindi via Whisper."""
@@ -233,6 +236,14 @@ class HinglishTtsEngine:
         ref_t = torch.from_numpy(ref_scaled).to(device=self.device, dtype=torch.float32).unsqueeze(0)
         ref_frames = ref_t.shape[-1] // 256
         ref_bytes = max(4, len(ref_text_norm.encode("utf-8")))
+        raw_rate = ref_frames / ref_bytes
+        # Short clips (< 2.5s) are sensitive to speaking-rate swings; enforce a natural Hindi pace floor + extra steps
+        if ref_frames < 240:
+            char_rate = max(raw_rate, 1.08)
+            eff_steps = max(int(nfe_step), 28)
+        else:
+            char_rate = raw_rate
+            eff_steps = int(nfe_step)
         spd = max(0.65, min(1.5, float(speed)))
 
         chunks = self._split_chunks(gen_text_norm)
@@ -241,8 +252,8 @@ class HinglishTtsEngine:
         with self._lock:
             for ch_text in chunks:
                 gen_bytes = max(2, len(ch_text.encode("utf-8")))
-                local_spd = spd * 0.35 if gen_bytes < 10 else spd
-                est_gen_frames = int(round((ref_frames / ref_bytes) * gen_bytes / local_spd)) + 4
+                local_spd = spd * 0.42 if gen_bytes < 10 else spd
+                est_gen_frames = int(round(char_rate * gen_bytes / local_spd)) + 6
                 total_dur = max(ref_frames + 24, ref_frames + est_gen_frames)
                 combined = list(ref_text_norm + " " + ch_text)
 
@@ -251,7 +262,7 @@ class HinglishTtsEngine:
                         cond=ref_t,
                         text=[combined],
                         duration=total_dur,
-                        steps=int(nfe_step),
+                        steps=eff_steps,
                         cfg_strength=2.0,
                         sway_sampling_coef=-1.0,
                     )
