@@ -435,6 +435,7 @@ class SeedVCCloneEngine:
     def select_voice(self, voice_id: str) -> CustomVoiceProfile:
         if voice_id not in self.profiles:
             raise ValueError(f"Cloned voice '{voice_id}' not found.")
+        self.ensure_loaded()
         self._get_prompt_tensors(voice_id)
         self.active_voice_id = voice_id
         self.reset()
@@ -448,6 +449,8 @@ class SeedVCCloneEngine:
                 self.gate_db = float(gate_db)
 
     def _infer_window(self, audio_16k: np.ndarray, voice_id: str, steps: int) -> np.ndarray:
+        if not self._loaded:
+            self.ensure_loaded()
         style2, mel2, prompt_cond = self._get_prompt_tensors(voice_id)
         assert self._w2v_ext is not None and self._w2v is not None and self._smodel is not None and self._hift is not None
 

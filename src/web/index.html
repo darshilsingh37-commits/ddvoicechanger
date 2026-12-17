@@ -1021,6 +1021,13 @@
           state.recording = !!d.recording;
           state.recording_mode = d.recording_mode || "";
           updateRunningUI(d.running, d.active_call_app);
+          if (d.error) {
+            const txt = $("#statusText");
+            txt.textContent = `Audio Error: ${d.error}`;
+            txt.style.color = "#fca5a5";
+          } else {
+            $("#statusText").style.color = "";
+          }
           updateCallUI(d.active_call_app, d.call_prompt_pending, d.default_mic_is_virtual);
           if (typeof d.monitor_enabled === "boolean") updateHearMyselfUI(d.monitor_enabled);
           updateRecordButtons(!!d.recording, d.recording_mode || "", d.recording_sec || 0);

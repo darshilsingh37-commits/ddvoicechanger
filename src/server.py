@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import atexit
 from contextlib import asynccontextmanager
+import ctypes
 from datetime import datetime
 import json
 import os
@@ -210,6 +211,12 @@ class EngineState:
             except Exception as exc:
                 self.rvc_error = str(exc)
                 self.rvc_status = "error"
+            # Also warm up Seed-VC if permanent cloned voices exist so clicking one plays live immediately
+            if len(self.clone_vc.profiles) > 0:
+                try:
+                    self.clone_vc.ensure_loaded()
+                except Exception:
+                    pass
 
         threading.Thread(target=_run, daemon=True).start()
 
@@ -221,6 +228,7 @@ class EngineState:
         return MODE_LABELS.get(mode, mode)
 
     def apply_mode(self, mode: str) -> None:
+        self.router.last_error = None
         if mode.startswith("clone:"):
             vid = mode.split(":", 1)[1]
             prof = self.clone_vc.select_voice(vid)
@@ -426,6 +434,23 @@ class EngineState:
 
     def open_studio_window(self) -> None:
         if self._edge_proc is not None and self._edge_proc.poll() is None:
+            try:
+                user32 = ctypes.windll.user32
+                @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
+                def _bring(hwnd, _):
+                    pid = ctypes.c_ulong()
+                    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                    if user32.IsWindowVisible(hwnd):
+                        buf = ctypes.create_unicode_buffer(256)
+                        user32.GetWindowTextW(hwnd, buf, 256)
+                        if "ddvoicechanger" in buf.value.lower():
+                            user32.ShowWindow(hwnd, 9)
+                            user32.SetForegroundWindow(hwnd)
+                            return False
+                    return True
+                user32.EnumWindows(_bring, 0)
+            except Exception:
+                pass
             return
         url = f"http://127.0.0.1:{self.port}"
         edge_paths = [
@@ -1292,16 +1317,37 @@ def _wait_and_open_window(port: int) -> None:
         time.sleep(0.1)
 
 
+_SINGLE_INSTANCE_MUTEX = None
+
+
+def _focus_existing_instance(timeout_sec: float = 10.0) -> bool:
+    deadline = time.time() + timeout_sec
+    while time.time() < deadline:
+        for port in range(8765, 8775):
+            try:
+                with urllib.request.urlopen(f"http://127.0.0.1:{port}/api/state", timeout=0.4) as r:
+                    if r.status == 200:
+                        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/open-window", data=b"{}", method="POST")
+                        urllib.request.urlopen(req, timeout=1.0)
+                        return True
+            except Exception:
+                pass
+        time.sleep(0.25)
+    return False
+
+
 def main() -> None:
-    # If already running in tray on default port, bring up existing window and exit
-    try:
-        with urllib.request.urlopen("http://127.0.0.1:8765/api/state", timeout=0.6) as r:
-            if r.status == 200:
-                req = urllib.request.Request("http://127.0.0.1:8765/api/open-window", data=b"{}", method="POST")
-                urllib.request.urlopen(req, timeout=1.0)
-                return
-    except Exception:
-        pass
+    global _SINGLE_INSTANCE_MUTEX
+    kernel32 = ctypes.windll.kernel32
+    _SINGLE_INSTANCE_MUTEX = kernel32.CreateMutexW(None, False, "Local\\ddvoicechanger_SingleInstance")
+    already_exists = kernel32.GetLastError() == 183  # ERROR_ALREADY_EXISTS
+    if already_exists:
+        _focus_existing_instance(10.0)
+        return
+
+    # Fallback check if another process started without this mutex
+    if _focus_existing_instance(0.5):
+        return
 
     STATE.port = _find_free_port(8765)
     threading.Thread(target=_wait_and_open_window, args=(STATE.port,), daemon=True).start()

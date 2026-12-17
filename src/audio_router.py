@@ -234,6 +234,7 @@ class AudioRouter:
         self.last_error: str | None = None
         self.underruns: int = 0
         self._in_sr: int = SAMPLE_RATE
+        self._mon_sr: int = SAMPLE_RATE
         self._max_buf_samples: int = int(SAMPLE_RATE * 0.42)
         self._inject_buf = np.zeros(0, dtype=np.float32)
         self._denoiser = RealtimeInputDenoiser(SAMPLE_RATE, 480, gate_db=-45.0)
@@ -431,7 +432,14 @@ class AudioRouter:
             if not self.monitor_enabled:
                 outdata.fill(0.0)
                 return
-            chunk = _drain("_mon_buf", "_mon_primed", "_last_mon_sample", frames)
+            if self._mon_sr == SAMPLE_RATE or self._mon_sr <= 0:
+                chunk = _drain("_mon_buf", "_mon_primed", "_last_mon_sample", frames)
+            else:
+                need_48 = max(64, int(round(frames * SAMPLE_RATE / self._mon_sr)))
+                raw_chunk = _drain("_mon_buf", "_mon_primed", "_last_mon_sample", need_48)
+                g = int(np.gcd(self._mon_sr, SAMPLE_RATE))
+                res = signal.resample_poly(raw_chunk, self._mon_sr // g, SAMPLE_RATE // g).astype(np.float32)
+                chunk = res[:frames] if len(res) >= frames else np.pad(res, (0, frames - len(res)))
             outdata[:] = chunk[:, None] if outdata.shape[1] == 1 else np.repeat(chunk[:, None], outdata.shape[1], axis=1)
 
         def _open_and_start(in_dev: int, out_dev: int, mon_dev: int | None, lat: str) -> None:
@@ -466,14 +474,31 @@ class AudioRouter:
                 blocksize=block_size, latency=lat, callback=_out_cb,
             )
             if mon_dev is not None and mon_dev != out_dev:
+                self._mon_stream = None
+                self._mon_sr = SAMPLE_RATE
                 try:
                     mi = sd.query_devices(mon_dev)
                     mc = min(2, max(1, int(mi["max_output_channels"])))
-                    self._mon_stream = sd.OutputStream(
-                        device=mon_dev, samplerate=SAMPLE_RATE, channels=mc, dtype="float32",
-                        blocksize=block_size, latency=lat, callback=_mon_cb,
-                    )
-                    self._mon_stream.start()
+                    native_mon_sr = int(round(float(mi.get("default_samplerate") or SAMPLE_RATE)))
+                    try_mon_rates = [SAMPLE_RATE]
+                    if native_mon_sr > 0 and native_mon_sr not in try_mon_rates:
+                        try_mon_rates.append(native_mon_sr)
+                    for msr in try_mon_rates:
+                        for mlat in (lat, "high"):
+                            try:
+                                mblk = max(64, int(round(block_size * msr / SAMPLE_RATE)))
+                                st = sd.OutputStream(
+                                    device=mon_dev, samplerate=msr, channels=mc, dtype="float32",
+                                    blocksize=mblk, latency=mlat, callback=_mon_cb,
+                                )
+                                st.start()
+                                self._mon_stream = st
+                                self._mon_sr = msr
+                                break
+                            except Exception:
+                                self._mon_stream = None
+                        if self._mon_stream is not None:
+                            break
                 except Exception:
                     # Monitor headphones failing should never block the voice call output
                     self._mon_stream = None
