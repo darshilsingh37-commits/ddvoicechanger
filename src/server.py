@@ -5,9 +5,12 @@ from __future__ import annotations
 import asyncio
 import atexit
 from contextlib import asynccontextmanager
+from datetime import datetime
 import json
 import os
 from pathlib import Path
+import re
+import shutil
 import signal
 import socket
 import subprocess
@@ -81,6 +84,16 @@ class EngineState:
         self.diarizer = SpeakerDiarizer(ROOT_DIR)
         self.hinglish_tts = HinglishTtsEngine(MODELS_DIR)
         self.last_tts_wav_path = ROOT_DIR / "voices" / "_last_hinglish_msg.wav"
+        self.last_rec_wav_path = ROOT_DIR / "voices" / "_last_recorded_voice.wav"
+        self.last_rec_wav_path.unlink(missing_ok=True)
+        self.last_rec_mode: str = ""
+        self.last_rec_label: str = ""
+        self.last_rec_duration_sec: float = 0.0
+        self.last_rec_filename: str = ""
+        self._auto_started_for_rec: bool = False
+        self._auto_started_for_mon: bool = False
+        dl_dir = Path.home() / "Downloads"
+        self.last_save_dir: str = str(dl_dir if dl_dir.exists() else Path.home())
         self.rvc: RVCOnnxEngine | None = None
         self.rvc_status = "loading"
         self.rvc_provider = ""
@@ -161,9 +174,22 @@ class EngineState:
             self.output_name = matched_out.name
 
             non_vc = [d for d in outputs if not d.is_virtual_cable]
+            def_out_name = get_windows_default_output_name()
             matched_mon = next((d for d in outputs if self.monitor_name and d.name == self.monitor_name), None)
             if matched_mon is None:
-                matched_mon = next((d for d in outputs if d.index == self.monitor_idx), None) or (non_vc[0] if non_vc else outputs[0])
+                matched_mon = (
+                    next((d for d in outputs if d.index == self.monitor_idx), None)
+                    or next(
+                        (
+                            d
+                            for d in non_vc
+                            if def_out_name
+                            and (d.name == def_out_name or def_out_name in d.name or d.name in def_out_name)
+                        ),
+                        None,
+                    )
+                    or (non_vc[0] if non_vc else outputs[0])
+                )
             self.monitor_idx = matched_mon.index
             self.monitor_name = matched_mon.name
 
@@ -271,7 +297,7 @@ class EngineState:
             self.block_ms = int(block_ms)
         if monitor_enabled is not None:
             self.monitor_enabled = bool(monitor_enabled)
-            self.router.monitor_enabled = self.monitor_enabled
+            self.router.set_monitor_enabled(self.monitor_enabled)
         if denoise_enabled is not None:
             self.denoise_enabled = bool(denoise_enabled)
             self.router.set_denoise_enabled(self.denoise_enabled)
@@ -302,7 +328,9 @@ class EngineState:
         self.auto_switch_mic = True
         self.keep_in_background = True
         self.monitor_enabled = False
-        self.router.monitor_enabled = False
+        self.router.set_monitor_enabled(False)
+        self._auto_started_for_rec = False
+        self._auto_started_for_mon = False
         self.denoise_enabled = True
         self.router.set_denoise_enabled(True)
         self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-45.0)
@@ -311,7 +339,9 @@ class EngineState:
         self.apply_mode(self.mode)
 
     # ---------------------------------------------- Call & Mic Auto-Switch --
-    def activate_cable_mode(self, mode_override: str | None = None, for_call: bool = False) -> None:
+    def activate_cable_mode(
+        self, mode_override: str | None = None, for_call: bool = False, switch_system_mic: bool = True
+    ) -> None:
         with self._state_lock:
             if mode_override and (mode_override in MODE_LABELS or mode_override.startswith("clone:")):
                 self.apply_mode(mode_override)
@@ -338,7 +368,7 @@ class EngineState:
                 monitor_name=self.monitor_name,
                 prebuffer_ms=prebuf,
             )
-            if self.auto_switch_mic or for_call:
+            if (self.auto_switch_mic and switch_system_mic) or for_call:
                 set_cable_as_default_mic()
                 self.default_mic_is_virtual = True
             self.call_prompt_pending = False
@@ -435,6 +465,7 @@ class EngineState:
         self._shutting_down = True
         try:
             self.clone_vc.cleanup_temp_voices()
+            self.last_rec_wav_path.unlink(missing_ok=True)
         except Exception:
             pass
         try:
@@ -556,6 +587,21 @@ def get_state() -> dict:
         "input_name": STATE.input_name,
         "output_name": STATE.output_name,
         "monitor_name": STATE.monitor_name,
+        "recording": STATE.router.running and STATE.router.recording,
+        "recording_mode": STATE.router.recording_mode,
+        "recording_label": STATE.router.recording_label,
+        "recording_sec": round(STATE.router.recording_sec, 1),
+        "last_recording": (
+            {
+                "mode": STATE.last_rec_mode,
+                "label": STATE.last_rec_label,
+                "duration_sec": STATE.last_rec_duration_sec,
+                "filename": STATE.last_rec_filename,
+                "audio_url": f"/api/recording/audio?t={int(time.time()*1000)}",
+            }
+            if STATE.last_rec_wav_path.exists() and STATE.last_rec_duration_sec > 0
+            else None
+        ),
         "inputs": [{"index": d.index, "name": d.name, "hostapi": d.hostapi} for d in inputs],
         "outputs": [
             {"index": d.index, "name": d.name, "hostapi": d.hostapi, "is_vc": d.is_virtual_cable}
@@ -622,6 +668,8 @@ def start_audio(req: StartReq) -> dict:
     if req.monitor_name:
         STATE.monitor_name = req.monitor_name
     STATE.monitor_enabled = req.monitor_enabled
+    STATE._auto_started_for_mon = False
+    STATE._auto_started_for_rec = False
     try:
         STATE.activate_cable_mode(for_call=STATE.active_call_app is not None)
     except Exception as exc:
@@ -631,8 +679,33 @@ def start_audio(req: StartReq) -> dict:
 
 @app.post("/api/stop")
 def stop_audio() -> dict:
+    STATE._auto_started_for_mon = False
+    STATE._auto_started_for_rec = False
     restored = STATE.deactivate_cable_mode(reason="manual")
     return {"ok": True, "restored_mic": restored}
+
+
+class MonitorToggleReq(BaseModel):
+    enabled: bool
+
+
+@app.post("/api/monitor/toggle")
+def toggle_monitor(req: MonitorToggleReq) -> dict:
+    want = bool(req.enabled)
+    try:
+        STATE.update_params(monitor_enabled=want)
+        if want and not STATE.router.running:
+            STATE._auto_started_for_mon = True
+            STATE.activate_cable_mode(
+                for_call=STATE.active_call_app is not None,
+                switch_system_mic=STATE.active_call_app is not None,
+            )
+        elif not want and STATE._auto_started_for_mon and not STATE.router.recording and STATE.active_call_app is None:
+            STATE._auto_started_for_mon = False
+            STATE.deactivate_cable_mode(reason="mon_stop")
+        return {"ok": True, "monitor_enabled": STATE.monitor_enabled, "running": STATE.router.running}
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
 
 
 @app.post("/api/call-switch-cable")
@@ -982,6 +1055,183 @@ def play_last_tts_to_call() -> dict:
     return {"ok": True, "mode": "speaker_preview", "duration_sec": round(len(wav) / sr, 2)}
 
 
+# ------------------------------------ Live Voice Translation Recorder --
+class RecordStartReq(BaseModel):
+    mode: str | None = None
+    hear_myself: bool | None = None
+
+
+class SaveFolderReq(BaseModel):
+    folder: str
+    filename: str | None = None
+
+
+def _suggest_rec_filename(mode: str, label: str) -> str:
+    slug = re.sub(r"[^a-z0-9]+", "_", (label or mode).lower()).strip("_")[:28] or "voice"
+    stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return f"ddvc_{slug}_{stamp}.wav"
+
+
+@app.post("/api/recording/start")
+def start_voice_recording(req: RecordStartReq) -> dict:
+    target_mode = (req.mode or STATE.mode).strip()
+    if target_mode in ("indian_female_ai", "genz_cutie") and STATE.rvc is None and STATE.rvc_status == "loading":
+        raise HTTPException(status_code=409, detail="AI voice model is still warming up on DirectML...")
+    try:
+        if req.hear_myself is not None:
+            STATE.update_params(monitor_enabled=bool(req.hear_myself))
+        if STATE.router.recording:
+            STATE.router.stop_recording()
+        if not STATE.router.running:
+            STATE._auto_started_for_rec = True
+            STATE.activate_cable_mode(
+                mode_override=target_mode,
+                for_call=STATE.active_call_app is not None,
+                switch_system_mic=STATE.active_call_app is not None,
+            )
+        else:
+            STATE._auto_started_for_rec = False
+            if target_mode != STATE.mode:
+                STATE.apply_mode(target_mode)
+        STATE.last_rec_wav_path.unlink(missing_ok=True)
+        STATE.last_rec_duration_sec = 0.0
+        label = STATE.get_mode_label(STATE.mode)
+        STATE.router.start_recording(STATE.mode, label)
+        return {
+            "ok": True,
+            "recording": True,
+            "mode": STATE.mode,
+            "label": label,
+            "pitch": STATE.pitch,
+            "formant": STATE.formant,
+            "gate_db": STATE.gate_db,
+            "monitor_enabled": STATE.monitor_enabled,
+        }
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@app.post("/api/recording/stop")
+def stop_voice_recording() -> dict:
+    wav, rec_mode, rec_label, dur = STATE.router.stop_recording()
+    if STATE._auto_started_for_rec and not STATE._auto_started_for_mon and STATE.active_call_app is None:
+        STATE._auto_started_for_rec = False
+        try:
+            STATE.deactivate_cable_mode(reason="rec_stop")
+        except Exception:
+            pass
+    else:
+        STATE._auto_started_for_rec = False
+    if dur < 0.08 or len(wav) == 0:
+        STATE.last_rec_wav_path.unlink(missing_ok=True)
+        STATE.last_rec_duration_sec = 0.0
+        raise HTTPException(
+            status_code=400,
+            detail="No transformed voice captured yet. Speak clearly for a moment while recording.",
+        )
+
+    STATE.last_rec_wav_path.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(STATE.last_rec_wav_path), wav, 48000, subtype="PCM_16")
+    STATE.last_rec_mode = rec_mode or STATE.mode
+    STATE.last_rec_label = rec_label or STATE.get_mode_label(STATE.mode)
+    STATE.last_rec_duration_sec = round(dur, 2)
+    STATE.last_rec_filename = _suggest_rec_filename(STATE.last_rec_mode, STATE.last_rec_label)
+    return {
+        "ok": True,
+        "running": STATE.router.running,
+        "recording": False,
+        "mode": STATE.last_rec_mode,
+        "label": STATE.last_rec_label,
+        "duration_sec": STATE.last_rec_duration_sec,
+        "filename": STATE.last_rec_filename,
+        "audio_url": f"/api/recording/audio?t={int(time.time()*1000)}",
+    }
+
+
+@app.get("/api/recording/audio")
+def get_recorded_audio() -> FileResponse:
+    if not STATE.last_rec_wav_path.exists():
+        raise HTTPException(status_code=404, detail="No recorded voice translation ready yet.")
+    fname = STATE.last_rec_filename or "ddvoicechanger_recording.wav"
+    return FileResponse(
+        STATE.last_rec_wav_path,
+        media_type="audio/wav",
+        filename=fname,
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+@app.post("/api/recording/save-dialog")
+def save_recording_via_dialog() -> dict:
+    if not STATE.last_rec_wav_path.exists():
+        raise HTTPException(status_code=404, detail="Record a transformed voice clip first.")
+    init_dir = STATE.last_save_dir if os.path.isdir(STATE.last_save_dir) else str(Path.home())
+    init_name = STATE.last_rec_filename or _suggest_rec_filename(STATE.last_rec_mode, STATE.last_rec_label)
+    ps_script = (
+        "Add-Type -AssemblyName System.Windows.Forms\n"
+        "[System.Windows.Forms.Application]::EnableVisualStyles()\n"
+        "$owner = New-Object System.Windows.Forms.Form\n"
+        "$owner.TopMost = $true\n"
+        "$dlg = New-Object System.Windows.Forms.SaveFileDialog\n"
+        "$dlg.Title = 'Save Translated Voice Recording'\n"
+        "$dlg.Filter = 'WAV Audio (*.wav)|*.wav'\n"
+        "$dlg.DefaultExt = 'wav'\n"
+        "$dlg.AddExtension = $true\n"
+        "$dlg.InitialDirectory = $env:DDVC_INIT_DIR\n"
+        "$dlg.FileName = $env:DDVC_INIT_FILE\n"
+        "if ($dlg.ShowDialog($owner) -eq [System.Windows.Forms.DialogResult]::OK) {\n"
+        "    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n"
+        "    Write-Output $dlg.FileName\n"
+        "}\n"
+        "$owner.Dispose()\n"
+    )
+    env = os.environ.copy()
+    env["DDVC_INIT_DIR"] = init_dir
+    env["DDVC_INIT_FILE"] = init_name
+    res = subprocess.run(
+        ["powershell", "-NoProfile", "-STA", "-Command", ps_script],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        env=env,
+        timeout=180,
+    )
+    chosen = res.stdout.strip()
+    if not chosen:
+        return {"ok": True, "cancelled": True}
+    dest = Path(chosen)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(STATE.last_rec_wav_path, dest)
+    STATE.last_save_dir = str(dest.parent)
+    return {"ok": True, "cancelled": False, "saved_path": str(dest), "folder": str(dest.parent)}
+
+
+@app.post("/api/recording/save-to-folder")
+def save_recording_to_folder(req: SaveFolderReq) -> dict:
+    if not STATE.last_rec_wav_path.exists():
+        raise HTTPException(status_code=404, detail="Record a transformed voice clip first.")
+    folder = Path(req.folder).expanduser()
+    if not str(folder).strip():
+        raise HTTPException(status_code=400, detail="Folder path cannot be empty.")
+    folder.mkdir(parents=True, exist_ok=True)
+    raw_name = (req.filename or STATE.last_rec_filename or _suggest_rec_filename(STATE.last_rec_mode, STATE.last_rec_label)).strip()
+    if not raw_name.lower().endswith(".wav"):
+        raw_name += ".wav"
+    dest = folder / Path(raw_name).name
+    shutil.copy2(STATE.last_rec_wav_path, dest)
+    STATE.last_save_dir = str(folder)
+    return {"ok": True, "saved_path": str(dest), "folder": str(folder)}
+
+
+@app.post("/api/recording/discard")
+def discard_recording() -> dict:
+    STATE.last_rec_wav_path.unlink(missing_ok=True)
+    STATE.last_rec_duration_sec = 0.0
+    STATE.last_rec_mode = ""
+    STATE.last_rec_label = ""
+    return {"ok": True}
+
+
 @app.websocket("/ws/telemetry")
 async def ws_telemetry(ws: WebSocket) -> None:
     await ws.accept()
@@ -1013,6 +1263,10 @@ async def ws_telemetry(ws: WebSocket) -> None:
                     "active_call_app": STATE.active_call_app,
                     "call_prompt_pending": STATE.call_prompt_pending,
                     "default_mic_is_virtual": STATE.default_mic_is_virtual,
+                    "monitor_enabled": STATE.monitor_enabled,
+                    "recording": r.running and r.recording,
+                    "recording_mode": r.recording_mode if r.recording else "",
+                    "recording_sec": round(r.recording_sec, 1) if r.recording else 0.0,
                     "error": r.last_error,
                 }
             )

@@ -180,6 +180,39 @@
     .voice-card.neutral .v-badge { background: rgba(148,163,184,0.16); color: #cbd5e1; }
     .v-title { font-size: 14px; font-weight: 700; }
     .v-desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
+    .v-card-foot { display: flex; align-items: center; justify-content: flex-end; margin-top: auto; padding-top: 4px; }
+    .v-rec-btn {
+      border: 1px solid rgba(255,255,255,0.14); background: rgba(15,23,42,0.85); color: #e2e8f0;
+      border-radius: 999px; padding: 4px 10px; font-size: 11px; font-weight: 700;
+      cursor: pointer; display: inline-flex; align-items: center; gap: 5px; transition: all 0.15s ease;
+    }
+    .v-rec-btn:hover { border-color: rgba(239,68,68,0.65); background: rgba(239,68,68,0.16); color: #fecaca; }
+    .v-rec-btn.rec-on {
+      border-color: #ef4444; background: #dc2626; color: #fff;
+      box-shadow: 0 0 12px rgba(239,68,68,0.45);
+      animation: recPulse 1.1s infinite ease-in-out;
+    }
+    @keyframes recPulse {
+      0%, 100% { filter: brightness(1.0); }
+      50% { filter: brightness(1.22); }
+    }
+    .hear-btn {
+      border: 1px solid rgba(255,255,255,0.14); background: #0f172a; color: var(--muted);
+      border-radius: 999px; padding: 4px 11px; font-size: 11.5px; font-weight: 700;
+      cursor: pointer; transition: all 0.15s ease;
+    }
+    .hear-btn.on {
+      border-color: rgba(34,197,94,0.55); background: rgba(34,197,94,0.18); color: #86efac;
+      box-shadow: 0 0 12px rgba(34,197,94,0.22);
+    }
+    .rec-clip-bar {
+      display: none; flex-direction: column; gap: 7px;
+      padding: 9px 11px; border-radius: 10px;
+      background: rgba(15,23,42,0.92); border: 1px solid rgba(59,130,246,0.35);
+    }
+    .rec-clip-bar.show { display: flex; }
+    .rec-clip-top { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 11.5px; }
+    .rec-clip-acts { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
     /* Middle 2-column grid */
     .mid-grid { display: grid; grid-template-columns: 1.15fr 0.85fr; gap: 14px; }
     .card {
@@ -354,36 +387,42 @@
 
     <section id="tab-studio" class="tab-panel active">
       <div class="voices-grid">
-        <button class="voice-card hd" data-mode="indian_female">
+        <div class="voice-card hd" data-mode="indian_female" role="button" tabindex="0">
           <span class="v-badge">Crystal HD</span>
           <div class="v-title">Indian Female</div>
           <div class="v-desc">Zero-distortion studio pitch &amp; formant vocoder</div>
-        </button>
-        <button class="voice-card active" data-mode="deep_bass">
+          <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="indian_female">🎙 Record</button></div>
+        </div>
+        <div class="voice-card active" data-mode="deep_bass" role="button" tabindex="0">
           <span class="v-badge">DSP · &lt;15ms</span>
           <div class="v-title">Deep Bass Male</div>
           <div class="v-desc">Zero-garble WSOLA baritone depth + chest warmth</div>
-        </button>
-        <button class="voice-card" data-mode="broadcast">
+          <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="deep_bass">🎙 Record</button></div>
+        </div>
+        <div class="voice-card" data-mode="broadcast" role="button" tabindex="0">
           <span class="v-badge">DSP · &lt;10ms</span>
           <div class="v-title">Broadcast Studio</div>
           <div class="v-desc">Crisp podcast clarity, proximity bass &amp; compressor</div>
-        </button>
-        <button class="voice-card ai" data-mode="indian_female_ai">
+          <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="broadcast">🎙 Record</button></div>
+        </div>
+        <div class="voice-card ai" data-mode="indian_female_ai" role="button" tabindex="0">
           <span class="v-badge">AI · DirectML</span>
           <div class="v-title">Indian Female AI</div>
           <div class="v-desc">Natural neural RVC v2 voice (fast 200ms GPU lock)</div>
-        </button>
-        <button class="voice-card genz" data-mode="genz_cutie">
+          <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="indian_female_ai">🎙 Record</button></div>
+        </div>
+        <div class="voice-card genz" data-mode="genz_cutie" role="button" tabindex="0">
           <span class="v-badge">AI · GenZ Cute</span>
           <div class="v-title">GenZ Cutie</div>
           <div class="v-desc">Bright bubbly young Indian girl tone (+12.5 st)</div>
-        </button>
-        <button class="voice-card neutral" data-mode="bypass">
+          <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="genz_cutie">🎙 Record</button></div>
+        </div>
+        <div class="voice-card neutral" data-mode="bypass" role="button" tabindex="0">
           <span class="v-badge">Bypass</span>
           <div class="v-title">Clean Mic</div>
           <div class="v-desc">Natural voice passthrough with background noise gate</div>
-        </button>
+          <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="bypass">🎙 Record</button></div>
+        </div>
       </div>
 
       <div class="card" id="studioClonedCard" style="padding: 12px 15px;">
@@ -428,7 +467,10 @@
         </div>
 
         <div class="card">
-          <div class="card-title">Live Audio Monitor</div>
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <div class="card-title" style="margin:0;">Live Audio Monitor</div>
+            <button id="hearMyselfBtn" type="button" class="hear-btn" title="Hear your transformed voice live in your headphones/speakers">🔇 Hear Myself: OFF</button>
+          </div>
           <canvas id="viz" width="400" height="74"></canvas>
           <div class="vu-group">
             <div class="vu-row">
@@ -440,6 +482,18 @@
               <span>Voice Out</span>
               <div class="vu-track"><div id="outVu" class="vu-fill out"></div></div>
               <span id="outDb" class="slider-val">-60 dB</span>
+            </div>
+          </div>
+          <div id="recClipBar" class="rec-clip-bar">
+            <div class="rec-clip-top">
+              <strong id="recClipTitle" style="color:#93c5fd;">Recorded Voice</strong>
+              <span id="recSavedNote" style="color:#86efac;font-size:11px;"></span>
+            </div>
+            <audio id="recAudioEl" controls style="width:100%;height:30px;"></audio>
+            <div class="rec-clip-acts">
+              <button id="recSaveFolderBtn" type="button" class="btn-xs primary">💾 Save to Folder...</button>
+              <a id="recDownloadLink" class="btn-xs" href="/api/recording/audio" download="ddvoicechanger_recording.wav" style="text-decoration:none;display:inline-flex;align-items:center;">⬇ WAV</a>
+              <button id="recDiscardBtn" type="button" class="btn-xs danger">✕ Discard</button>
             </div>
           </div>
         </div>
@@ -640,6 +694,9 @@
       if (s.output_idx != null) outSel.value = String(s.output_idx);
       if (s.monitor_idx != null) monSel.value = String(s.monitor_idx);
       $("#monitorCheck").checked = !!s.monitor_enabled;
+      updateHearMyselfUI(!!s.monitor_enabled);
+      updateRecordButtons(!!s.recording, s.recording_mode || "", s.recording_sec || 0);
+      if (s.last_recording) showRecordedClip(s.last_recording);
       if ($("#denoiseCheck")) $("#denoiseCheck").checked = s.denoise_enabled !== false;
       $("#autoSwitchCheck").checked = !!s.auto_switch_mic;
       $("#bgCheck").checked = !!s.keep_in_background;
@@ -703,6 +760,84 @@
       }
     }
 
+    function updateHearMyselfUI(on) {
+      const btn = $("#hearMyselfBtn");
+      const chk = $("#monitorCheck");
+      if (chk) chk.checked = !!on;
+      if (btn) {
+        btn.classList.toggle("on", !!on);
+        btn.textContent = on ? "🔊 Hear Myself: ON" : "🔇 Hear Myself: OFF";
+      }
+      if (state) state.monitor_enabled = !!on;
+    }
+
+    function updateRecordButtons(isRec, recMode, recSec) {
+      const sec = Math.max(0, Number(recSec || 0));
+      const mm = Math.floor(sec / 60);
+      const ss = String(Math.floor(sec % 60)).padStart(2, "0");
+      $$(".v-rec-btn").forEach((b) => {
+        const active = isRec && b.dataset.recMode === recMode;
+        b.classList.toggle("rec-on", active);
+        b.textContent = active ? `⏹ Stop · ${mm}:${ss}` : "🎙 Record";
+      });
+    }
+
+    function showRecordedClip(info) {
+      const bar = $("#recClipBar");
+      if (!bar || !info) return;
+      bar.classList.add("show");
+      $("#recClipTitle").textContent = `${info.label || "Voice"} · ${info.duration_sec}s (Transformed Only)`;
+      $("#recSavedNote").textContent = "";
+      const au = $("#recAudioEl");
+      if (au) au.src = info.audio_url;
+      const dl = $("#recDownloadLink");
+      if (dl && info.filename) dl.download = info.filename;
+    }
+
+    async function toggleVoiceRecord(mode) {
+      try {
+        const stoppingSame = !!(state?.recording && state?.recording_mode === mode);
+        if (stoppingSame) {
+          const res = await api("/api/recording/stop", "POST");
+          if (state) {
+            state.running = !!res.running;
+            state.recording = false;
+            state.recording_mode = "";
+          }
+          updateRunningUI(!!res.running, state?.active_call_app || null);
+          updateRecordButtons(false, "", 0);
+          showRecordedClip(res);
+          return;
+        }
+        const res = await api("/api/recording/start", "POST", {
+          mode,
+          hear_myself: !!$("#monitorCheck")?.checked,
+        });
+        if (state) {
+          state.running = true;
+          state.mode = res.mode;
+          state.recording = true;
+          state.recording_mode = res.mode;
+        }
+        updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
+        updateRecordButtons(true, res.mode, 0);
+      } catch (err) {
+        alert(err.message);
+      }
+    }
+
+    async function setHearMyself(want) {
+      try {
+        const res = await api("/api/monitor/toggle", "POST", { enabled: !!want });
+        updateHearMyselfUI(res.monitor_enabled);
+        if (state) state.running = !!res.running;
+        updateRunningUI(!!res.running, state?.active_call_app || null);
+      } catch (err) {
+        updateHearMyselfUI(!want);
+        alert(err.message);
+      }
+    }
+
     $$(".voice-card").forEach((card) => {
       card.addEventListener("click", async () => {
         try {
@@ -712,6 +847,16 @@
           alert(err.message);
         }
       });
+      card.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") { e.preventDefault(); card.click(); }
+      });
+      const recBtn = card.querySelector(".v-rec-btn");
+      if (recBtn) {
+        recBtn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          toggleVoiceRecord(recBtn.dataset.recMode);
+        });
+      }
     });
 
     let paramTimer = null;
@@ -742,7 +887,28 @@
         pushParams({ block_ms: Number(p.dataset.ms) });
       });
     });
-    $("#monitorCheck").addEventListener("change", (e) => pushParams({ monitor_enabled: e.target.checked }));
+    $("#monitorCheck").addEventListener("change", (e) => setHearMyself(e.target.checked));
+    $("#hearMyselfBtn").addEventListener("click", () => setHearMyself(!$("#monitorCheck").checked));
+    $("#recSaveFolderBtn").addEventListener("click", async () => {
+      const btn = $("#recSaveFolderBtn");
+      btn.disabled = true;
+      try {
+        const res = await api("/api/recording/save-dialog", "POST");
+        if (!res.cancelled && res.saved_path) {
+          $("#recSavedNote").textContent = `Saved to: ${res.saved_path}`;
+        }
+      } catch (err) {
+        alert(err.message);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+    $("#recDiscardBtn").addEventListener("click", async () => {
+      await api("/api/recording/discard", "POST").catch(() => {});
+      $("#recClipBar").classList.remove("show");
+      const au = $("#recAudioEl");
+      if (au) au.src = "";
+    });
     if ($("#denoiseCheck")) $("#denoiseCheck").addEventListener("change", (e) => pushParams({ denoise_enabled: e.target.checked }));
     $("#autoSwitchCheck").addEventListener("change", (e) => pushParams({ auto_switch_mic: e.target.checked }));
     $("#bgCheck").addEventListener("change", (e) => pushParams({ keep_in_background: e.target.checked }));
@@ -852,8 +1018,12 @@
         if (state) {
           state.running = d.running;
           state.active_call_app = d.active_call_app;
+          state.recording = !!d.recording;
+          state.recording_mode = d.recording_mode || "";
           updateRunningUI(d.running, d.active_call_app);
           updateCallUI(d.active_call_app, d.call_prompt_pending, d.default_mic_is_virtual);
+          if (typeof d.monitor_enabled === "boolean") updateHearMyselfUI(d.monitor_enabled);
+          updateRecordButtons(!!d.recording, d.recording_mode || "", d.recording_sec || 0);
         }
         updateAiBadge(d.rvc_status, d.rvc_provider);
         const inPct = Math.max(0, Math.min(100, ((d.in_db + 60) / 60) * 100));
@@ -897,21 +1067,29 @@
         sel.appendChild(opt);
 
         if (studioGrid) {
-          const sCard = document.createElement("button");
+          const modeId = `clone:${v.voice_id}`;
+          const sCard = document.createElement("div");
           sCard.className = "voice-card ai" + (isActive ? " active" : "");
-          sCard.dataset.mode = `clone:${v.voice_id}`;
+          sCard.dataset.mode = modeId;
+          sCard.setAttribute("role", "button");
+          sCard.tabIndex = 0;
           sCard.innerHTML = `
             <span class="v-badge">${v.permanent ? "Cloned · Saved" : "Cloned · Temp"} · ${v.duration_sec}s</span>
             <div class="v-title">${v.name.replace(/</g, "&lt;")}</div>
             <div class="v-desc">${isActive ? "✓ Active in Voice Changer" : "Click to switch voice live"}</div>
+            <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="${modeId}">🎙 Record</button></div>
           `;
           sCard.onclick = async () => {
             try {
-              const res = await api("/api/mode", "POST", { mode: `clone:${v.voice_id}` });
+              const res = await api("/api/mode", "POST", { mode: modeId });
               if (state) state.mode = res.mode;
               updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
               $("#ttsVoiceSelect").value = v.voice_id;
             } catch (e) { alert(e.message); }
+          };
+          sCard.querySelector(".v-rec-btn").onclick = (e) => {
+            e.stopPropagation();
+            toggleVoiceRecord(modeId);
           };
           studioGrid.appendChild(sCard);
         }
@@ -928,12 +1106,14 @@
           <div class="v-title">${v.name.replace(/</g, "&lt;")}</div>
           <div class="added-actions">
             <button class="btn-xs primary act-use">${isActive ? "✓ Active Live" : "Use in Calls"}</button>
+            <button type="button" class="btn-xs v-rec-btn" data-rec-mode="clone:${v.voice_id}">🎙 Rec</button>
             <button class="btn-xs act-tts">TTS</button>
             <button class="btn-xs act-play">▶</button>
             ${v.permanent ? "" : '<button class="btn-xs green act-perm">Save ★</button>'}
             <button class="btn-xs danger act-del">✕</button>
           </div>
         `;
+        card.querySelector(".v-rec-btn").onclick = () => toggleVoiceRecord(`clone:${v.voice_id}`);
         card.querySelector(".act-use").onclick = async () => {
           try {
             const res = await api("/api/mode", "POST", { mode: `clone:${v.voice_id}` });

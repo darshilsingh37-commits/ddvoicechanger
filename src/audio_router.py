@@ -237,6 +237,51 @@ class AudioRouter:
         self._max_buf_samples: int = int(SAMPLE_RATE * 0.42)
         self._inject_buf = np.zeros(0, dtype=np.float32)
         self._denoiser = RealtimeInputDenoiser(SAMPLE_RATE, 480, gate_db=-45.0)
+        self._rec_lock = threading.Lock()
+        self.recording: bool = False
+        self.recording_mode: str = ""
+        self.recording_label: str = ""
+        self._rec_chunks: list[np.ndarray] = []
+        self._rec_samples: int = 0
+
+    def set_monitor_enabled(self, enabled: bool) -> None:
+        with self._buf_lock:
+            self._mon_buf = np.zeros(0, dtype=np.float32)
+            self._mon_primed = False
+            self._last_mon_sample = 0.0
+        self.monitor_enabled = bool(enabled)
+
+    def start_recording(self, mode: str, label: str) -> None:
+        with self._rec_lock:
+            self._rec_chunks = []
+            self._rec_samples = 0
+            self.recording_mode = mode
+            self.recording_label = label
+            self.recording = True
+
+    def stop_recording(self) -> tuple[np.ndarray, str, str, float]:
+        with self._rec_lock:
+            self.recording = False
+            mode = self.recording_mode
+            label = self.recording_label
+            chunks = self._rec_chunks
+            self._rec_chunks = []
+            self._rec_samples = 0
+        if not chunks:
+            return np.zeros(0, dtype=np.float32), mode, label, 0.0
+        wav = np.concatenate(chunks).astype(np.float32)
+        # Trim excessive silent lead-in/tail beyond 80 ms so saved clips start crisply
+        nz = np.flatnonzero(np.abs(wav) > 3e-4)
+        if len(nz) > 0:
+            pad = int(SAMPLE_RATE * 0.08)
+            lo = max(0, int(nz[0]) - pad)
+            hi = min(len(wav), int(nz[-1]) + pad)
+            wav = np.ascontiguousarray(wav[lo:hi], dtype=np.float32)
+        return wav, mode, label, len(wav) / float(SAMPLE_RATE)
+
+    @property
+    def recording_sec(self) -> float:
+        return self._rec_samples / float(SAMPLE_RATE)
 
     def set_gate_db(self, gate_db: float) -> None:
         self._denoiser.set_gate_db(gate_db)
@@ -534,6 +579,11 @@ class AudioRouter:
                 norm = np.clip(np.log10(bands + 1.0) * 1.4, 0.0, 1.0)
                 self.spectrum = [round(float(v), 3) for v in norm]
 
+            with self._rec_lock:
+                if self.recording and injected is None and self._rec_samples < SAMPLE_RATE * 1800:
+                    self._rec_chunks.append(out.copy())
+                    self._rec_samples += len(out)
+
             with self._buf_lock:
                 self._out_buf = np.concatenate([self._out_buf, out])
                 if len(self._out_buf) > max_buf:
@@ -545,6 +595,8 @@ class AudioRouter:
 
     def stop(self) -> None:
         self.running = False
+        with self._rec_lock:
+            self.recording = False
         self.input_level_db = -60.0
         self.output_level_db = -60.0
         self.spectrum = [0.0] * 24
