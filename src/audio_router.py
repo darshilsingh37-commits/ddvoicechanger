@@ -19,6 +19,8 @@ import numpy as np
 from scipy import signal
 import sounddevice as sd
 
+from src.input_denoiser import RealtimeInputDenoiser
+
 
 SAMPLE_RATE = 48000
 AUDIO_SWITCH_EXE = Path(__file__).resolve().parent / "bin" / "AudioSwitch.exe"
@@ -234,6 +236,17 @@ class AudioRouter:
         self._in_sr: int = SAMPLE_RATE
         self._max_buf_samples: int = int(SAMPLE_RATE * 0.42)
         self._inject_buf = np.zeros(0, dtype=np.float32)
+        self._denoiser = RealtimeInputDenoiser(SAMPLE_RATE, 480, gate_db=-45.0)
+
+    def set_gate_db(self, gate_db: float) -> None:
+        self._denoiser.set_gate_db(gate_db)
+
+    def set_denoise_enabled(self, enabled: bool) -> None:
+        self._denoiser.set_enabled(enabled)
+
+    @property
+    def denoise_enabled(self) -> bool:
+        return self._denoiser.enabled
 
     def inject_clip(self, clip_48k: np.ndarray) -> None:
         """Queue a 48 kHz mono float32 voice clip to play directly into the call stream."""
@@ -274,6 +287,10 @@ class AudioRouter:
         self._mon_primed = False
         self._last_out_sample = 0.0
         self._last_mon_sample = 0.0
+        self._denoiser.reset()
+        self.input_level_db = -60.0
+        self.output_level_db = -60.0
+        self.spectrum = [0.0] * 24
 
         # Refresh PortAudio so newly connected Bluetooth headsets / USB mics have fresh indices
         refresh_portaudio()
@@ -316,8 +333,6 @@ class AudioRouter:
 
         def _in_cb(indata: np.ndarray, frames: int, time_info, status) -> None:
             mono = indata.mean(axis=1).astype(np.float32) if indata.shape[1] > 1 else indata[:, 0].copy()
-            rms = float(np.sqrt(np.mean(mono * mono) + 1e-12))
-            self.input_level_db = max(-60.0, 20.0 * float(np.log10(rms + 1e-9)))
             try:
                 self._in_queue.put_nowait(mono)
             except queue.Full:
@@ -476,6 +491,10 @@ class AudioRouter:
                 g = int(np.gcd(SAMPLE_RATE, self._in_sr))
                 chunk = signal.resample_poly(chunk, SAMPLE_RATE // g, self._in_sr // g).astype(np.float32)
 
+            chunk = self._denoiser.process(chunk)
+            in_rms = float(np.sqrt(np.mean(chunk * chunk) + 1e-12))
+            self.input_level_db = max(-60.0, 20.0 * float(np.log10(in_rms + 1e-9)))
+
             injected: np.ndarray | None = None
             with self._buf_lock:
                 if len(self._inject_buf) > 0:
@@ -507,7 +526,9 @@ class AudioRouter:
             self.output_level_db = max(-60.0, 20.0 * float(np.log10(rms + 1e-9)))
 
             # Lightweight 24-band spectrum for live UI visualizer
-            if len(out) >= 256:
+            if rms < 5e-5:
+                self.spectrum = [0.0] * 24
+            elif len(out) >= 256:
                 spec = np.abs(np.fft.rfft(out[:256] * np.hanning(256)))[1:73]
                 bands = spec.reshape(24, 3).mean(axis=1)
                 norm = np.clip(np.log10(bands + 1.0) * 1.4, 0.0, 1.0)
@@ -524,6 +545,9 @@ class AudioRouter:
 
     def stop(self) -> None:
         self.running = False
+        self.input_level_db = -60.0
+        self.output_level_db = -60.0
+        self.spectrum = [0.0] * 24
         for stream_attr in ("_in_stream", "_out_stream", "_mon_stream"):
             stream = getattr(self, stream_attr)
             if stream is not None:

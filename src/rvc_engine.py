@@ -38,7 +38,7 @@ class RVCConfig:
     infer_win_ms: int = 600        # Fixed ONNX window length (prevents DirectML shape recompilation slowdowns)
     crossfade_ms: int = 18         # SOLA crossfade duration in ms
     sola_search_ms: int = 14       # SOLA phase alignment search window in ms
-    gate_db: float = -52.0         # Gentle silence skip threshold (preserves soft words)
+    gate_db: float = -45.0         # Clean silence gate threshold
     fcpe_threshold: float = 0.28   # Voicing threshold
     profile: str = "indian_female"
     f0_min: float = 130.0
@@ -49,7 +49,7 @@ class RVCConfig:
 RVC_PROFILE_DEFAULTS: dict[str, dict] = {
     "indian_female": {
         "pitch_shift": 10.0,
-        "gate_db": -52.0,
+        "gate_db": -45.0,
         "f0_min": 130.0,
         "f0_max": 360.0,
         "post_gain": 1.12,
@@ -58,7 +58,7 @@ RVC_PROFILE_DEFAULTS: dict[str, dict] = {
     },
     "genz_cutie": {
         "pitch_shift": 12.5,
-        "gate_db": -54.0,
+        "gate_db": -45.0,
         "f0_min": 175.0,
         "f0_max": 430.0,
         "post_gain": 1.08,
@@ -344,7 +344,8 @@ class RVCOnnxEngine:
                 self._ring_48k[: -self.block_48k] = self._ring_48k[self.block_48k :]
                 self._ring_48k[-self.block_48k :] = new_block_48k
 
-                if self._silence_blocks > 4:
+                # Skip GPU HiFiGAN inference immediately on deep denoised silence or after 1 hang block
+                if self._silence_blocks > 1 or rms_db < (self.cfg.gate_db - 6.0):
                     silence_blk = np.zeros(self.block_48k, dtype=np.float32)
                     silence_blk[: self.cf_48k] = self._sola_tail * self.fade_out
                     self._sola_tail.fill(0.0)
@@ -355,6 +356,8 @@ class RVCOnnxEngine:
                     synth_48k = self._infer_window(audio_16k)
                     self.last_infer_ms = (time.perf_counter() - t0) * 1000.0
                     out_blk = self._sola_append(synth_48k)
+                    if rms_db < self.cfg.gate_db:
+                        out_blk = out_blk * 0.20
                     self._out_fifo = np.concatenate([self._out_fifo, out_blk])
 
             if len(self._out_fifo) >= n:

@@ -24,7 +24,7 @@ class WorldConfig:
     context_ms: int = 220         # Past audio context in ms
     crossfade_ms: int = 16        # SOLA crossfade duration in ms
     sola_search_ms: int = 12      # SOLA phase alignment window in ms
-    gate_db: float = -62.0        # Gentle silence skip threshold
+    gate_db: float = -45.0        # Clean silence gate threshold
 
 
 def _design_peaking_sos(freq: float, gain_db: float, q: float, sr: int) -> np.ndarray:
@@ -198,13 +198,13 @@ class WorldFemaleEngine:
                 self._ring_48k[: -self.block_48k] = self._ring_48k[self.block_48k :]
                 self._ring_48k[-self.block_48k :] = blk
 
-                peak_db = 20.0 * float(np.log10(float(np.max(np.abs(blk))) + 1e-9))
-                if peak_db < self.cfg.gate_db:
+                rms_db = 20.0 * float(np.log10(float(np.sqrt(np.mean(blk * blk) + 1e-12)) + 1e-9))
+                if rms_db < self.cfg.gate_db:
                     self._silence_blocks += 1
                 else:
                     self._silence_blocks = 0
 
-                if self._silence_blocks > 10:
+                if self._silence_blocks > 3:
                     sil = np.zeros(self.block_48k, dtype=np.float32)
                     sil[: self.cf_48k] = self._sola_tail * self.fade_out
                     self._sola_tail.fill(0.0)
@@ -214,8 +214,8 @@ class WorldFemaleEngine:
                     synth = self._convert_window(self._ring_48k)
                     self.last_infer_ms = (time.perf_counter() - t0) * 1000.0
                     out_blk = self._sola_append(synth)
-                    if peak_db < self.cfg.gate_db:
-                        out_blk = out_blk * 0.15
+                    if rms_db < self.cfg.gate_db:
+                        out_blk = out_blk * 0.04
                     self._out_fifo = np.concatenate([self._out_fifo, out_blk])
 
             if len(self._out_fifo) >= n:

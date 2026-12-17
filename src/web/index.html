@@ -412,8 +412,8 @@
           </div>
           <div class="slider-row">
             <span>Noise Gate</span>
-            <input id="gateSlider" type="range" min="-65" max="-25" step="1" value="-46" />
-            <span id="gateVal" class="slider-val">-46 dB</span>
+            <input id="gateSlider" type="range" min="-65" max="-25" step="1" value="-45" />
+            <span id="gateVal" class="slider-val">-45 dB</span>
           </div>
           <div class="slider-row">
             <span>AI Chunk</span>
@@ -470,6 +470,10 @@
             <label class="switch-lbl">
               <input id="bgCheck" type="checkbox" checked />
               <span>Stay in Tray on close (asks to switch on calls)</span>
+            </label>
+            <label class="switch-lbl">
+              <input id="denoiseCheck" type="checkbox" checked />
+              <span>Studio Noise Canceller (Fan &amp; Room Hum)</span>
             </label>
             <label class="switch-lbl">
               <input id="monitorCheck" type="checkbox" />
@@ -636,6 +640,7 @@
       if (s.output_idx != null) outSel.value = String(s.output_idx);
       if (s.monitor_idx != null) monSel.value = String(s.monitor_idx);
       $("#monitorCheck").checked = !!s.monitor_enabled;
+      if ($("#denoiseCheck")) $("#denoiseCheck").checked = s.denoise_enabled !== false;
       $("#autoSwitchCheck").checked = !!s.auto_switch_mic;
       $("#bgCheck").checked = !!s.keep_in_background;
     }
@@ -738,6 +743,7 @@
       });
     });
     $("#monitorCheck").addEventListener("change", (e) => pushParams({ monitor_enabled: e.target.checked }));
+    if ($("#denoiseCheck")) $("#denoiseCheck").addEventListener("change", (e) => pushParams({ denoise_enabled: e.target.checked }));
     $("#autoSwitchCheck").addEventListener("change", (e) => pushParams({ auto_switch_mic: e.target.checked }));
     $("#bgCheck").addEventListener("change", (e) => pushParams({ keep_in_background: e.target.checked }));
 
@@ -957,7 +963,7 @@
             const r = await api("/api/cloner/delete", "POST", { voice_id: v.voice_id });
             clonedVoices = r.voices;
             if (state) state.mode = r.mode;
-            updateModeUI(r.mode, state?.pitch || 0, state?.formant || 0, state?.gate_db || -52, state?.block_ms || 200);
+            updateModeUI(r.mode, state?.pitch || 0, state?.formant || 0, state?.gate_db || -45, state?.block_ms || 200);
           } catch (e) { alert(e.message); }
         };
         box.appendChild(card);

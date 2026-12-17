@@ -27,7 +27,7 @@ class DSPPreset:
     comp_threshold_db: float = -20.0
     comp_ratio: float = 2.8
     makeup_db: float = 4.5
-    gate_threshold_db: float = -48.0
+    gate_threshold_db: float = -45.0
 
 
 DSP_PRESETS: dict[str, DSPPreset] = {
@@ -42,7 +42,7 @@ DSP_PRESETS: dict[str, DSPPreset] = {
         comp_threshold_db=-18.0,
         comp_ratio=2.4,
         makeup_db=2.5,
-        gate_threshold_db=-52.0,
+        gate_threshold_db=-45.0,
     ),
     "broadcast": DSPPreset(
         name="Broadcast Studio",
@@ -55,7 +55,7 @@ DSP_PRESETS: dict[str, DSPPreset] = {
         comp_threshold_db=-18.0,
         comp_ratio=2.6,
         makeup_db=3.0,
-        gate_threshold_db=-52.0,
+        gate_threshold_db=-45.0,
     ),
     "bypass": DSPPreset(
         name="Clean Mic",
@@ -68,7 +68,7 @@ DSP_PRESETS: dict[str, DSPPreset] = {
         comp_threshold_db=-12.0,
         comp_ratio=1.2,
         makeup_db=0.0,
-        gate_threshold_db=-58.0,
+        gate_threshold_db=-45.0,
     ),
 }
 
@@ -136,14 +136,15 @@ class DSPEngine:
         self._out_fifo = np.zeros(0, dtype=np.float32)
         self._prev_tail_sample = 0.0
 
-        # High-pass rumble filter (75 Hz)
-        self._hp_sos = signal.butter(2, 75.0, btype="highpass", fs=sample_rate, output="sos")
+        # High-pass rumble filter (85 Hz)
+        self._hp_sos = signal.butter(2, 85.0, btype="highpass", fs=sample_rate, output="sos")
         self._hp_zi = np.zeros((self._hp_sos.shape[0], 2), dtype=np.float64)
 
         self.preset = DSP_PRESETS["deep_bass"]
         self._eq_sos: np.ndarray = np.empty((0, 6), dtype=np.float64)
         self._eq_zi: np.ndarray = np.empty((0, 2), dtype=np.float64)
         self._gate_gain = 1.0
+        self._gate_hold = 0
         self._comp_env = 0.0
         self._comp_gain = 1.0
 
@@ -178,6 +179,7 @@ class DSPEngine:
         self._hp_zi.fill(0.0)
         self._eq_zi.fill(0.0)
         self._gate_gain = 1.0
+        self._gate_hold = 0
         self._comp_env = 0.0
         self._comp_gain = 1.0
 
@@ -242,10 +244,19 @@ class DSPEngine:
     def _apply_gate(self, x: np.ndarray, threshold_db: float) -> np.ndarray:
         rms = float(np.sqrt(np.mean(x * x) + 1e-12))
         db = 20.0 * np.log10(rms + 1e-9)
-        target = 1.0 if db >= threshold_db else max(0.05, 10.0 ** ((db - threshold_db) / 20.0))
-        alpha = 0.40 if target > self._gate_gain else 0.08
-        self._gate_gain = (1.0 - alpha) * self._gate_gain + alpha * target
-        return x * self._gate_gain
+        if db >= threshold_db:
+            self._gate_hold = 15  # ~150 ms hold at 10ms hops
+            target = 1.0
+        elif self._gate_hold > 0:
+            self._gate_hold -= 1
+            target = 1.0
+        else:
+            target = max(0.001, 10.0 ** ((db - threshold_db) * 1.5 / 20.0))
+        alpha = 0.55 if target > self._gate_gain else 0.14
+        next_g = (1.0 - alpha) * self._gate_gain + alpha * target
+        ramp = np.linspace(self._gate_gain, next_g, len(x), dtype=np.float32)
+        self._gate_gain = next_g
+        return x * ramp
 
     def _apply_compressor_limiter(self, x: np.ndarray) -> np.ndarray:
         p = self.preset
@@ -257,7 +268,9 @@ class DSPEngine:
         self._comp_env = (1.0 - alpha) * self._comp_env + alpha * peak
         env_db = 20.0 * np.log10(self._comp_env + 1e-9)
 
-        gain_db = p.makeup_db
+        # Do not boost quiet room floor when gate is closed
+        gate_scale = float(np.clip(self._gate_gain / 0.25, 0.0, 1.0))
+        gain_db = p.makeup_db * gate_scale
         if env_db > p.comp_threshold_db:
             over = env_db - p.comp_threshold_db
             gain_db -= over * (1.0 - 1.0 / p.comp_ratio)

@@ -92,6 +92,7 @@ class EngineState:
         self.gate_db = DSP_PRESETS["deep_bass"].gate_threshold_db
         self.block_ms = 200
         self.monitor_enabled = False
+        self.denoise_enabled = True
         self.auto_switch_mic = True
         self.keep_in_background = True
 
@@ -201,6 +202,7 @@ class EngineState:
             self.pitch = 0.0
             self.formant = 0.0
             self.gate_db = self.clone_vc.gate_db
+            self.router.set_gate_db(self.gate_db)
             self.router.set_processor(self.clone_vc.process)
             return
         if mode not in MODE_LABELS:
@@ -211,11 +213,12 @@ class EngineState:
             raise ValueError(self.rvc_error or "Indian Female AI (RVC) model is not ready yet.")
         self.mode = mode
         if mode == "indian_female":
-            self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-62.0)
+            self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-45.0)
             self.pitch = self.world_female.cfg.pitch_shift
             self.formant = self.world_female.cfg.formant_shift
             self.gate_db = self.world_female.cfg.gate_db
             self.world_female.reset()
+            self.router.set_gate_db(self.gate_db)
             self.router.set_processor(self.world_female.process)
         elif mode in ("indian_female_ai", "genz_cutie"):
             if self.rvc is not None:
@@ -225,14 +228,16 @@ class EngineState:
                 self.gate_db = self.rvc.cfg.gate_db
                 self.block_ms = self.rvc.cfg.block_ms
                 self.rvc.reset()
+                self.router.set_gate_db(self.gate_db)
                 self.router.set_processor(self.rvc.process)
             else:
                 # Friend-PC optional fallback for GenZ Cutie without RVC weights
-                self.world_female.update_config(pitch_shift=8.2, formant_shift=3.2, gate_db=-62.0)
+                self.world_female.update_config(pitch_shift=8.2, formant_shift=3.2, gate_db=-45.0)
                 self.pitch = self.world_female.cfg.pitch_shift
                 self.formant = self.world_female.cfg.formant_shift
                 self.gate_db = self.world_female.cfg.gate_db
                 self.world_female.reset()
+                self.router.set_gate_db(self.gate_db)
                 self.router.set_processor(self.world_female.process)
         else:
             p = DSP_PRESETS[mode]
@@ -241,6 +246,7 @@ class EngineState:
             self.gate_db = p.gate_threshold_db
             self.dsp.reset()
             self.dsp.set_preset(DSPPreset(**vars(p)))
+            self.router.set_gate_db(self.gate_db)
             self.router.set_processor(self.dsp.process)
 
     def update_params(
@@ -250,6 +256,7 @@ class EngineState:
         gate_db: float | None = None,
         block_ms: int | None = None,
         monitor_enabled: bool | None = None,
+        denoise_enabled: bool | None = None,
         auto_switch_mic: bool | None = None,
         keep_in_background: bool | None = None,
     ) -> None:
@@ -259,11 +266,15 @@ class EngineState:
             self.formant = float(formant)
         if gate_db is not None:
             self.gate_db = float(gate_db)
+            self.router.set_gate_db(self.gate_db)
         if block_ms is not None:
             self.block_ms = int(block_ms)
         if monitor_enabled is not None:
             self.monitor_enabled = bool(monitor_enabled)
             self.router.monitor_enabled = self.monitor_enabled
+        if denoise_enabled is not None:
+            self.denoise_enabled = bool(denoise_enabled)
+            self.router.set_denoise_enabled(self.denoise_enabled)
         if auto_switch_mic is not None:
             self.auto_switch_mic = bool(auto_switch_mic)
         if keep_in_background is not None:
@@ -292,7 +303,9 @@ class EngineState:
         self.keep_in_background = True
         self.monitor_enabled = False
         self.router.monitor_enabled = False
-        self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-62.0)
+        self.denoise_enabled = True
+        self.router.set_denoise_enabled(True)
+        self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-45.0)
         if self.rvc is not None:
             self.rvc.update_config(block_ms=200)
         self.apply_mode(self.mode)
@@ -489,6 +502,7 @@ class ParamsReq(BaseModel):
     gate_db: float | None = None
     block_ms: int | None = None
     monitor_enabled: bool | None = None
+    denoise_enabled: bool | None = None
     auto_switch_mic: bool | None = None
     keep_in_background: bool | None = None
 
@@ -523,6 +537,7 @@ def get_state() -> dict:
         "gate_db": STATE.gate_db,
         "block_ms": STATE.block_ms,
         "monitor_enabled": STATE.monitor_enabled,
+        "denoise_enabled": STATE.denoise_enabled,
         "auto_switch_mic": STATE.auto_switch_mic,
         "keep_in_background": STATE.keep_in_background,
         "rvc_status": STATE.rvc_status,
@@ -577,6 +592,7 @@ def set_params(req: ParamsReq) -> dict:
         gate_db=req.gate_db,
         block_ms=req.block_ms,
         monitor_enabled=req.monitor_enabled,
+        denoise_enabled=req.denoise_enabled,
         auto_switch_mic=req.auto_switch_mic,
         keep_in_background=req.keep_in_background,
     )

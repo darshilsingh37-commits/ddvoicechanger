@@ -83,7 +83,7 @@ class SeedVCCloneEngine:
         self.crossfade_ms = 20
         self.sola_search_ms = 14
         self.diffusion_steps = 4
-        self.gate_db = -54.0
+        self.gate_db = -45.0
         self.last_infer_ms = 0.0
 
         self._in_hp_sos = signal.butter(2, 80.0, btype="highpass", fs=48000, output="sos")
@@ -542,7 +542,7 @@ class SeedVCCloneEngine:
                 self._ring_48k[: -self.block_48k] = self._ring_48k[self.block_48k :]
                 self._ring_48k[-self.block_48k :] = blk
 
-                if self._silence_blocks > 3:
+                if self._silence_blocks > 1 or rms_db < (self.gate_db - 6.0):
                     sil = np.zeros(self.block_48k, dtype=np.float32)
                     sil[: self.cf_48k] = self._sola_tail * self.fade_out
                     self._sola_tail.fill(0.0)
@@ -553,6 +553,8 @@ class SeedVCCloneEngine:
                     synth48 = self._infer_window(a16, self.active_voice_id, self.diffusion_steps)
                     self.last_infer_ms = (time.perf_counter() - t0) * 1000.0
                     out_blk = self._sola_append(synth48)
+                    if rms_db < self.gate_db:
+                        out_blk = out_blk * 0.20
                     self._out_fifo = np.concatenate([self._out_fifo, out_blk])
 
             if len(self._out_fifo) >= n:
