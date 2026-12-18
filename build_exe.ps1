@@ -50,7 +50,7 @@ from pathlib import Path
 root = Path(".")
 out_zip = Path(sys.argv[1])
 skip_dirs = {"__pycache__", ".venv", ".edge_profile", "voices", "assets", "examples", ".git", "dist", "build"}
-skip_exts = {".pyc", ".pyo", ".onnx", ".pth", ".safetensors", ".bin", ".zip", ".log"}
+skip_exts = {".pyc", ".pyo", ".onnx", ".pt", ".pth", ".safetensors", ".bin", ".zip", ".log", ".wav"}
 
 with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
     for top in ("src", "tests", "drivers", "vendor"):
@@ -65,8 +65,13 @@ with zipfile.ZipFile(out_zip, "w", compression=zipfile.ZIP_DEFLATED, compresslev
             if f.suffix.lower() in skip_exts or f.name.lower() == "ddvoicechanger.exe":
                 continue
             zf.write(f, f.relative_to(root).as_posix())
-    # Include tiny model metadata JSON & HiFiGAN YAML configs
-    for mf in [root / "models" / "indian_female.json", root / "models" / "cloner" / "seed_vc" / "hifigan.yml"]:
+    # Include lightweight model metadata JSON & IndicF5 vocab configs
+    meta_files = [
+        root / "models" / "meanvc2" / "config_120ms_40ms.json",
+        root / "models" / "cloner" / "indicf5_hinglish" / "config.json",
+        root / "models" / "cloner" / "indicf5_hinglish" / "vocab.txt",
+    ]
+    for mf in meta_files:
         if mf.exists():
             zf.write(mf, mf.relative_to(root).as_posix())
     for rf in ("requirements.txt", "requirements-cloner.txt", "README.md", "setup.ps1", "setup.bat", "run_voice_changer.bat"):

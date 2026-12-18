@@ -235,9 +235,9 @@ class AudioRouter:
         self.underruns: int = 0
         self._in_sr: int = SAMPLE_RATE
         self._mon_sr: int = SAMPLE_RATE
-        self._max_buf_samples: int = int(SAMPLE_RATE * 0.42)
+        self._max_buf_samples: int = int(SAMPLE_RATE * 0.70)
         self._inject_buf = np.zeros(0, dtype=np.float32)
-        self._denoiser = RealtimeInputDenoiser(SAMPLE_RATE, 480, gate_db=-45.0)
+        self._denoiser = RealtimeInputDenoiser(SAMPLE_RATE, 480, gate_db=-54.0)
         self._rec_lock = threading.Lock()
         self.recording: bool = False
         self.recording_mode: str = ""

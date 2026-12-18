@@ -431,13 +431,6 @@ public static class InstallerLauncher
                     {
                         Log("Copying local AI models from source folder...", 20);
                         CopyDir(srcModels, dstModels);
-                        string srcCamp = Path.Combine(_sourceDir, "vendor", "seed_vc", "campplus_cn_common.bin");
-                        string dstCamp = Path.Combine(targetDir, "vendor", "seed_vc", "campplus_cn_common.bin");
-                        if (File.Exists(srcCamp) && !File.Exists(dstCamp))
-                        {
-                            Directory.CreateDirectory(Path.GetDirectoryName(dstCamp));
-                            File.Copy(srcCamp, dstCamp, false);
-                        }
                     }
 
                     Log("[2/6] Checking uv & Python 3.12 runtime...", 30);
@@ -458,9 +451,11 @@ public static class InstallerLauncher
                             throw new Exception("Could not create Python 3.12 virtual environment.");
                     }
 
-                    Log("[3/6] Installing core DirectML & audio dependencies...", 48);
+                    Log("[3/6] Installing core DirectML & DF3 denoiser packages...", 48);
                     if (RunCmd(uvExe, "pip install --python .venv\\Scripts\\python.exe -r requirements.txt", targetDir, line => Log("  " + line)) != 0)
                         throw new Exception("Failed installing core requirements.");
+                    RunCmd(uvExe, "pip uninstall --python .venv\\Scripts\\python.exe onnxruntime", targetDir, line => { });
+                    RunCmd(uvExe, "pip install --python .venv\\Scripts\\python.exe --force-reinstall onnxruntime-directml --no-deps", targetDir, line => Log("  " + line));
 
                     if (doCloner)
                     {

@@ -1,8 +1,0 @@
-{
-  "name": "Indian Female (AI RVC)",
-  "version": "v2",
-  "sr": 40000,
-  "f0": 1,
-  "emb_channels": 768,
-  "default_pitch_shift": 10
-}

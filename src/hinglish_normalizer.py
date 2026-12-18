@@ -237,3 +237,60 @@ def to_unified_devanagari(text: str) -> str:
     if res and res[-1] not in ".!?।":
         res += "।"
     return res
+
+
+_ENGLISH_CORE_WORDS: set[str] = {
+    "a", "about", "after", "all", "already", "also", "am", "an", "and", "any", "are",
+    "around", "as", "ask", "at", "back", "bad", "be", "because", "been", "before",
+    "best", "better", "between", "big", "both", "bro", "but", "by", "bye", "call",
+    "came", "can", "come", "coming", "could", "day", "did", "do", "does", "doing",
+    "done", "down", "during", "each", "even", "every", "feel", "few", "find", "first",
+    "for", "from", "get", "getting", "give", "go", "going", "gone", "good", "got",
+    "great", "guys", "had", "has", "have", "having", "he", "hello", "help", "her",
+    "here", "hey", "hi", "him", "his", "home", "how", "i", "if", "in", "into", "is",
+    "it", "its", "just", "keep", "know", "last", "late", "let", "like", "little",
+    "long", "look", "lot", "love", "made", "make", "many", "may", "me", "mean",
+    "might", "more", "most", "much", "must", "my", "name", "need", "never", "new",
+    "next", "nice", "no", "not", "now", "of", "off", "ok", "okay", "old", "on",
+    "once", "one", "only", "or", "other", "our", "out", "over", "own", "part",
+    "people", "place", "please", "pls", "plz", "put", "really", "right", "said",
+    "same", "say", "see", "she", "should", "show", "since", "so", "some", "someone",
+    "something", "soon", "sorry", "start", "still", "stop", "such", "sure", "take",
+    "tell", "than", "thank", "thanks", "that", "the", "their", "them", "then",
+    "there", "these", "they", "thing", "think", "this", "those", "though", "three",
+    "time", "to", "today", "tomorrow", "too", "try", "two", "up", "us", "use",
+    "very", "wait", "want", "was", "way", "we", "week", "weekend", "well", "were",
+    "what", "when", "where", "which", "while", "who", "why", "will", "with", "work",
+    "working", "world", "would", "yeah", "year", "yes", "yesterday", "you", "your",
+} | set(ENGLISH_LOAN_CANONICAL.keys())
+
+
+def to_indicf5_hinglish(text: str) -> str:
+    """Hybrid Hinglish normalizer for IndicF5-Hinglish:
+    - Preserves real English words in clean Latin ASCII (where IndicF5-Hinglish excels).
+    - Maps Romanized Hindi words & unknown phonetic Hindi syllables to exact Devanagari
+      so Hindi words never get read with weird Westernized spelling.
+    """
+    if not text or not text.strip():
+        return ""
+    parts = re.findall(r"[A-Za-z']+|[0-9]+|[\u0900-\u097f]+|\s+|[^\sA-Za-z0-9\u0900-\u097f]+", text)
+    out_parts: list[str] = []
+    for tok in parts:
+        if tok.isspace() or tok.isdigit() or _is_devanagari(tok):
+            out_parts.append(tok)
+        elif re.fullmatch(r"[A-Za-z']+", tok):
+            key = tok.lower().replace("'", "")
+            if key in ROMAN_HINDI_WORDS:
+                out_parts.append(ROMAN_HINDI_WORDS[key])
+            elif key in _ENGLISH_CORE_WORDS:
+                out_parts.append(tok)
+            else:
+                out_parts.append(_phonetic_roman_to_devanagari(key))
+        else:
+            cleaned = "".join(ch for ch in tok if ch in ALLOWED_PUNCT)
+            if cleaned:
+                out_parts.append(cleaned)
+    res = re.sub(r"\s+", " ", "".join(out_parts)).strip()
+    if res and res[-1] not in ".!?।":
+        res += "।"
+    return res

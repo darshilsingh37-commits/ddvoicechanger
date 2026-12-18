@@ -23,6 +23,12 @@ import torch
 import torchaudio
 
 from src.audio_io import decode_audio_channels, pick_torch_device, select_best_speech_excerpt
+from src.meanvc2_engine import _df3_denoise_offline
+
+_MVC2_ROOT = str((Path(__file__).resolve().parent.parent / "vendor" / "meanvc2").resolve())
+if _MVC2_ROOT not in sys.path:
+    sys.path.insert(0, _MVC2_ROOT)
+from mvc2.speaker import extract_embedding, init_speaker_model
 
 
 @dataclass
@@ -46,38 +52,32 @@ class DiarizationResult:
 
 
 class SpeakerDiarizer:
-    """Fast local CAMPPlus + VAD 2-speaker detector for call recordings."""
+    """Fast local DF3 + WavLM ECAPA-TDNN 2-speaker detector for call recordings."""
 
-    def __init__(self, root_dir: str | Path) -> None:
+    def __init__(self, root_dir: str | Path, clone_engine=None) -> None:
         self.root_dir = Path(root_dir)
-        self.vendor_dir = self.root_dir / "vendor" / "seed_vc"
+        self.models_dir = self.root_dir / "models" / "meanvc2"
         self.analysis_root = self.root_dir / "voices" / "_analysis"
         self.device = pick_torch_device()
-        self._camp = None
+        self._clone_engine = clone_engine
+        self._spk_model = None
 
     def _ensure_camp(self) -> None:
-        if self._camp is not None:
+        if self._clone_engine is not None and getattr(self._clone_engine, "spk_model", None) is not None:
+            self._spk_model = self._clone_engine.spk_model
             return
-        vstr = str(self.vendor_dir)
-        if vstr not in sys.path:
-            sys.path.insert(0, vstr)
-        from modules.campplus.DTDNN import CAMPPlus
-
-        camp_path = self.vendor_dir / "campplus_cn_common.bin"
-        if not camp_path.exists():
-            raise FileNotFoundError(f"CAMPPlus weights missing at {camp_path}")
-        camp = CAMPPlus(feat_dim=80, embedding_size=192)
-        camp.load_state_dict(torch.load(str(camp_path), map_location="cpu", weights_only=False))
-        # Run CAMPPlus on CPU for snappy ~3ms/seg latency without disturbing live XPU shaders
-        self._camp = camp.eval().to("cpu")
+        if self._spk_model is not None:
+            return
+        ckpt = self.models_dir / "wavlm_large_finetune.pth"
+        if not ckpt.exists():
+            raise FileNotFoundError(f"Speaker model missing at {ckpt}")
+        self._spk_model = init_speaker_model(str(ckpt), device="cpu")
 
     def _embed_16k(self, wav16: np.ndarray) -> np.ndarray:
-        assert self._camp is not None
+        assert self._spk_model is not None
         t = torch.from_numpy(wav16.astype(np.float32)).unsqueeze(0)
-        fb = torchaudio.compliance.kaldi.fbank(t, num_mel_bins=80, dither=0.0, sample_frequency=16000)
-        fb = fb - fb.mean(dim=0, keepdim=True)
         with torch.inference_mode():
-            emb = self._camp(fb.unsqueeze(0)).squeeze(0).numpy().astype(np.float32)
+            emb = extract_embedding(self._spk_model, t, device="cpu").squeeze(0).numpy().astype(np.float32)
         norm = float(np.linalg.norm(emb)) + 1e-12
         return emb / norm
 
@@ -233,7 +233,7 @@ class SpeakerDiarizer:
         if chs.shape[1] < 6400:
             raise ValueError("Recording is too short (need at least ~0.5s of audio).")
         total_dur = float(chs.shape[1] / 16000.0)
-        mono16 = chs.mean(axis=0).astype(np.float32)
+        mono16 = _df3_denoise_offline(chs.mean(axis=0).astype(np.float32), 16000)
 
         full_wav = select_best_speech_excerpt(mono16, 16000, max_sec=8.5)
         full_path = adir / "full.wav"
@@ -340,8 +340,8 @@ class SpeakerDiarizer:
             two_spk = (centroid_cos < 0.78) or (centroid_cos < 0.85 and f0_gap >= 32.0) or force_split
 
         if two_spk and idx_0 and idx_1:
-            # Make Voice A the larger cluster (or lower start index on ties)
-            if len(idx_1) > len(idx_0):
+            # Assign Voice A to whichever speaker speaks earliest chronologically
+            if valid_segs[idx_1[0]][0] < valid_segs[idx_0[0]][0]:
                 idx_0, idx_1 = idx_1, idx_0
             spans_a = [valid_segs[i] for i in idx_0]
             spans_b = [valid_segs[i] for i in idx_1]

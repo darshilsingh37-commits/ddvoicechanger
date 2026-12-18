@@ -1,10 +1,8 @@
-"""Hinglish Zero-Shot Voice Message Engine powered by SPRINGLab/F5-Hindi-24KHz on Intel Arc XPU.
+"""Hinglish Zero-Shot Voice Message Engine powered by Saravananravi/indicf5-hinglish.
 
-Applies:
-- Hinglish-to-Devanagari phonetic normalization (to_unified_devanagari)
-- Script-agnostic character duration sizing (fixes upstream UTF-8 byte truncation bug)
-- Lazy Whisper-tiny auto-transcription when reference transcript is omitted
-- Studio 80 Hz HPF + clean non-clipping 0.88 headroom normalization
+Uses vendored IndicF5-compatible DiT/CFM (`vendor/indicf5/indicf5_model`) in mixed
+`bfloat16` autocast on Intel Arc XPU (`float32` mel_spec & CPU `float32` Vocos) so
+Devanagari + Roman-English code-switched Hinglish speaks crisply without dropping words.
 """
 
 from __future__ import annotations
@@ -12,6 +10,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import sys
 import threading
 import time
 
@@ -23,22 +22,27 @@ from scipy import signal
 import torch
 from vocos import Vocos
 
-from f5_tts.model import CFM, DiT
-
 from src.audio_io import configure_laptop_threads, load_clean_audio, pick_torch_device
 from src.hinglish_normalizer import to_unified_devanagari
+
+_INDICF5_ROOT = str((Path(__file__).resolve().parent.parent / "vendor" / "indicf5").resolve())
+if _INDICF5_ROOT not in sys.path:
+    sys.path.insert(0, _INDICF5_ROOT)
+
+from indicf5_model import CFM, DiT
+from indicf5_model.utils import convert_char_to_pinyin, get_tokenizer
 
 _pick_device = pick_torch_device
 
 
 class HinglishTtsEngine:
-    """Zero-shot Hindi/Hinglish voice cloning TTS running on Intel Arc XPU (fp16)."""
+    """Zero-shot Hindi/Hinglish voice cloning TTS running on Intel Arc XPU (bf16 autocast)."""
 
     def __init__(self, models_dir: str | Path) -> None:
         self.models_dir = Path(models_dir)
-        self.f5_dir = self.models_dir / "cloner" / "f5_hindi"
+        self.f5_dir = self.models_dir / "cloner" / "indicf5_hinglish"
         self.device = _pick_device()
-        self.use_half = self.device.type in ("xpu", "cuda")
+        self.use_bf16 = self.device.type in ("xpu", "cuda")
 
         self._lock = threading.Lock()
         self._cfm: CFM | None = None
@@ -60,29 +64,25 @@ class HinglishTtsEngine:
         with self._lock:
             if self.is_ready:
                 return
-            ckpt = self.f5_dir / "model_2500000.safetensors"
+            ckpt = self.f5_dir / "model.safetensors"
             vocab = self.f5_dir / "vocab.txt"
             if not ckpt.exists() or not vocab.exists():
                 raise FileNotFoundError(
-                    f"F5-Hindi checkpoints missing in {self.f5_dir}. Re-run setup or download SPRINGLab/F5-Hindi-24KHz."
+                    f"IndicF5-Hinglish checkpoints missing in {self.f5_dir}. Re-run setup or bootstrap_models."
                 )
 
             self.status = "loading"
             configure_laptop_threads()
-            vocab_lines = vocab.read_text(encoding="utf-8").splitlines()
-            vocab_map = {ch: i for i, ch in enumerate(vocab_lines)}
-            vocab_size = len(vocab_map)
+            vocab_map, vocab_size = get_tokenizer(str(vocab), "custom")
             backbone = DiT(
-                dim=768,
-                depth=18,
-                heads=12,
+                dim=1024,
+                depth=22,
+                heads=16,
                 ff_mult=2,
                 text_dim=512,
-                text_mask_padding=False,
                 conv_layers=4,
-                mel_dim=100,
                 text_num_embeds=vocab_size,
-                pe_attn_head=1,
+                mel_dim=100,
             )
             cfm = CFM(
                 transformer=backbone,
@@ -98,198 +98,187 @@ class HinglishTtsEngine:
                 vocab_char_map=vocab_map,
             )
             raw_sd = load_file(str(ckpt))
-            cleaned = {
-                k[10:]: v
-                for k, v in raw_sd.items()
-                if k.startswith("ema_model.")
-                and k
-                not in (
-                    "ema_model.mel_spec.mel_stft.mel_scale.fb",
-                    "ema_model.mel_spec.mel_stft.spectrogram.window",
-                )
-            }
-            cfm.load_state_dict(cleaned, strict=True)
-            dtype = torch.float16 if self.use_half else torch.float32
-            cfm = cfm.to(device=self.device, dtype=dtype).eval()
+            clean_sd = {}
+            for k, v in raw_sd.items():
+                if k in ("initted", "step"):
+                    continue
+                k2 = k[len("ema_model.") :] if k.startswith("ema_model.") else k
+                clean_sd[k2] = v
+            cfm.load_state_dict(clean_sd, strict=False)
+            cfm = cfm.to(self.device).float().eval()
 
-            vocoder = Vocos.from_pretrained("charactr/vocos-mel-24khz").to(device=self.device, dtype=torch.float32).eval()
+            # Keep Vocos strictly float32 on CPU to avoid ComplexHalf ISTFT NaN on XPU
+            vocoder = Vocos.from_pretrained("charactr/vocos-mel-24khz").to("cpu").float().eval()
 
             self._vocab_map = vocab_map
             self._cfm = cfm
             self._vocoder = vocoder
             self.status = "ready"
+            self.error = None
 
-    def _ensure_whisper(self) -> tuple:
+    def _ensure_whisper(self) -> None:
         if self._whisper_model is not None and self._whisper_proc is not None:
-            return self._whisper_proc, self._whisper_model
+            return
         from transformers import AutoProcessor, WhisperForConditionalGeneration
 
-        model_id = "openai/whisper-small"
-        proc = AutoProcessor.from_pretrained(model_id)
-        # Keep Whisper on CPU so Intel XPU torch.isin suppress_tokens kernel bug is avoided (~0.3s on Core Ultra 9)
-        mod = WhisperForConditionalGeneration.from_pretrained(model_id, torch_dtype=torch.float32).to("cpu").eval()
-        self._whisper_proc = proc
-        self._whisper_model = mod
-        return proc, mod
+        try:
+            self._whisper_proc = AutoProcessor.from_pretrained("openai/whisper-small", local_files_only=True)
+            self._whisper_model = WhisperForConditionalGeneration.from_pretrained("openai/whisper-small", local_files_only=True).to("cpu").eval()
+        except Exception:
+            self._whisper_proc = AutoProcessor.from_pretrained("openai/whisper-small")
+            self._whisper_model = WhisperForConditionalGeneration.from_pretrained("openai/whisper-small").to("cpu").eval()
+
+    def transcribe_hindi(self, wav: np.ndarray, sr: int) -> str:
+        """Auto-transcribe speaker reference audio via Whisper-small on CPU with anti-repeat guard."""
+        self._ensure_whisper()
+        assert self._whisper_proc is not None and self._whisper_model is not None
+        if sr != 16000:
+            wav = signal.resample_poly(wav.astype(np.float64), 16000, int(sr)).astype(np.float32)
+        if len(wav) == 0:
+            return ""
+        peak = float(np.max(np.abs(wav)))
+        if peak > 1e-4:
+            wav = (wav / max(peak, 1.0) * 0.90).astype(np.float32)
+        inp = self._whisper_proc(wav.astype(np.float32), sampling_rate=16000, return_tensors="pt").input_features
+        with torch.no_grad():
+            ids = self._whisper_model.generate(
+                inp,
+                language="hi",
+                task="transcribe",
+                no_repeat_ngram_size=3,
+                max_new_tokens=96,
+            )
+        return self._whisper_proc.batch_decode(ids, skip_special_tokens=True)[0].strip()
 
     @staticmethod
-    def load_clean_audio(audio_path: str | Path, target_sr: int = 24000, max_sec: float = 9.0) -> np.ndarray:
-        """Load arbitrary M4A/MP3/WAV/OGG/OPUS/FLAC (even short 0.5-3s clips), denoise rumble, add clean tail."""
-        wav = load_clean_audio(
-            audio_path,
-            target_sr=target_sr,
-            min_sec=0.45,
-            max_sec=max_sec,
-            trim_db=30.0,
-            pad_tail_ms=110,
-        )
-        sos_hp = signal.butter(2, 80.0, btype="highpass", fs=target_sr, output="sos")
-        return signal.sosfilt(sos_hp, wav.astype(np.float64)).astype(np.float32)
-
-    def transcribe_hindi(self, audio_path: str | Path) -> str:
-        """Auto-transcribe uploaded reference audio into Devanagari Hindi via Whisper."""
-        wav16 = self.load_clean_audio(audio_path, target_sr=16000, max_sec=12.0)
-        proc, mod = self._ensure_whisper()
-        inputs = proc(wav16, sampling_rate=16000, return_tensors="pt")
-        feats = inputs.input_features.to(device="cpu", dtype=torch.float32)
-        with torch.inference_mode():
-            gen_ids = mod.generate(feats, language="hi", task="transcribe", max_new_tokens=160)
-        txt = proc.batch_decode(gen_ids, skip_special_tokens=True)[0].strip()
-        return self._filter_vocab(to_unified_devanagari(txt))
-
-    def _filter_vocab(self, text: str) -> str:
-        if not self._vocab_map:
-            vocab_file = self.f5_dir / "vocab.txt"
-            if vocab_file.exists():
-                vocab_lines = vocab_file.read_text(encoding="utf-8").splitlines()
-                self._vocab_map = {ch: i for i, ch in enumerate(vocab_lines)}
-        if not self._vocab_map:
-            return text
-        filtered = "".join(ch for ch in text if ch in self._vocab_map)
-        return re.sub(r"\s+", " ", filtered).strip()
-
-    @staticmethod
-    def _split_chunks(dev_text: str, max_chars: int = 115) -> list[str]:
-        parts = re.split(r"(?<=[।.!?])\s+", dev_text.strip())
+    def _split_chunks(text: str, max_chars: int = 120) -> list[str]:
+        parts = [p.strip() for p in re.split(r"(?<=[.!?।])\s+", text) if p.strip()]
+        if not parts:
+            return [text.strip()]
         chunks: list[str] = []
-        buf = ""
+        cur = ""
         for p in parts:
-            p = p.strip()
-            if not p:
-                continue
-            if len(buf) + len(p) + 1 <= max_chars:
-                buf = (buf + " " + p).strip()
+            if cur and len(cur) + len(p) + 1 > max_chars:
+                chunks.append(cur)
+                cur = p
             else:
-                if buf:
-                    chunks.append(buf)
-                while len(p) > max_chars:
-                    split_at = p.rfind(" ", 0, max_chars)
-                    if split_at <= 20:
-                        split_at = max_chars
-                    chunks.append(p[:split_at].strip())
-                    p = p[split_at:].strip()
-                buf = p
-        if buf:
-            chunks.append(buf)
-        return chunks or [dev_text]
+                cur = (cur + " " + p).strip() if cur else p
+        if cur:
+            chunks.append(cur)
+        return chunks
 
     def synthesize(
         self,
-        text: str,
-        ref_audio_path: str | Path,
+        text: str = "",
+        ref_audio_path: str | Path = "",
         ref_text: str = "",
         speed: float = 1.0,
         nfe_step: int = 24,
+        gen_text: str | None = None,
+        ref_wav_path: str | Path | None = None,
+        steps: int | None = None,
     ) -> tuple[np.ndarray, int, str, str, float]:
-        """Generate clean 24 kHz Hinglish voice note matching the reference voice & accent.
-
-        Returns (wav_24k, sample_rate, normalized_gen_text, used_ref_text, elapsed_sec).
-        """
-        if not text or not text.strip():
-            raise ValueError("Please enter text in Hinglish or Hindi to generate speech.")
-
+        """Generate Hinglish voice message mimicking `ref_audio_path` verbatim."""
         self.ensure_loaded()
         assert self._cfm is not None and self._vocoder is not None
 
         t0 = time.perf_counter()
-        ref_wav = self.load_clean_audio(ref_audio_path, target_sr=self.sr, max_sec=8.5)
+        use_ref_path = ref_wav_path if ref_wav_path is not None else ref_audio_path
+        use_gen_text = gen_text if gen_text is not None else text
+        use_steps = steps if steps is not None else nfe_step
 
-        if not ref_text or not ref_text.strip():
-            ref_text_norm = self.transcribe_hindi(ref_audio_path)
-        else:
-            ref_text_norm = self._filter_vocab(to_unified_devanagari(ref_text))
+        ref_wav = load_clean_audio(use_ref_path, target_sr=24000, min_sec=0.45, max_sec=8.5, trim_db=42.0, pad_tail_ms=90)
+        # Only trim true dead silence (<-48 dB) so consonants/soft breaths never get clipped
+        nz = np.flatnonzero(np.abs(ref_wav) > 0.004)
+        if len(nz):
+            ref_wav = ref_wav[max(0, int(nz[0]) - 600) : min(len(ref_wav), int(nz[-1]) + 1800)]
+        rms = float(np.sqrt(np.mean(ref_wav ** 2) + 1e-12))
+        if rms < 0.08:
+            ref_wav = ref_wav * (0.095 / max(rms, 1e-6))
+        peak_r = float(np.max(np.abs(ref_wav)))
+        if peak_r > 0.92:
+            ref_wav = ref_wav / peak_r * 0.88
 
-        if not ref_text_norm:
-            ref_text_norm = "नमस्ते।"
-        if ref_text_norm[-1] not in ("।", ".", "!", "?"):
-            ref_text_norm += "।"
+        if not ref_text.strip():
+            ref_text = self.transcribe_hindi(ref_wav, 24000)
+        norm_ref = to_unified_devanagari(ref_text) if not any("\u0900" <= c <= "\u097f" for c in ref_text) else ref_text.strip()
+        # Transliterate any remaining inline ASCII English words in mixed ref_text cleanly for IndicF5
+        if any(("a" <= c <= "z" or "A" <= c <= "Z") for c in norm_ref):
+            norm_ref = to_unified_devanagari(norm_ref)
+        if not norm_ref:
+            norm_ref = "नमस्ते।"
+        if norm_ref[-1] not in ".!?।":
+            norm_ref += "।"
+        norm_ref_p = norm_ref + " "
 
-        gen_text_norm = self._filter_vocab(to_unified_devanagari(text))
-        if not gen_text_norm:
-            raise ValueError("Could not normalize text into speakable Hindi/Hinglish characters.")
-        if gen_text_norm[-1] not in ("।", ".", "!", "?"):
-            gen_text_norm += "।"
+        norm_gen = to_unified_devanagari(use_gen_text)
+        if not norm_gen:
+            raise ValueError("Please enter some Hinglish, Hindi, or English text to speak.")
 
-        rms = float(np.sqrt(np.mean(ref_wav * ref_wav) + 1e-12))
-        target_rms = 0.1
-        ref_scaled = ref_wav * (target_rms / rms) if rms < target_rms else ref_wav
-        ref_t = torch.from_numpy(ref_scaled).to(device=self.device, dtype=torch.float32).unsqueeze(0)
-        ref_frames = ref_t.shape[-1] // 256
-        ref_bytes = max(4, len(ref_text_norm.encode("utf-8")))
-        raw_rate = ref_frames / ref_bytes
-        # Short clips (< 2.5s) are sensitive to speaking-rate swings; enforce a natural Hindi pace floor + extra steps
-        if ref_frames < 240:
-            char_rate = max(raw_rate, 1.08)
-            eff_steps = max(int(nfe_step), 28)
-        else:
-            char_rate = raw_rate
-            eff_steps = int(nfe_step)
-        spd = max(0.65, min(1.5, float(speed)))
+        chunks = self._split_chunks(norm_gen, max_chars=125)
+        ref_t = torch.from_numpy(ref_wav.astype(np.float32)).unsqueeze(0).to(self.device)
+        spd = float(np.clip(speed, 0.70, 1.35))
+        nfe = int(np.clip(use_steps if steps is not None else max(nfe_step, 32), 24, 36))
 
-        chunks = self._split_chunks(gen_text_norm)
-        rendered: list[np.ndarray] = []
+        wav_segments: list[np.ndarray] = []
+        with self._lock, torch.inference_mode():
+            mel_ref = self._cfm.mel_spec(ref_t).permute(0, 2, 1)
+            ref_frames = mel_ref.shape[1]
+            ref_chars = max(len(norm_ref_p.strip()), 1)
+            # Ensure generous natural cadence (>=7.4 frames/char) so IndicF5 never clips or drifts back to ref_text
+            char_rate = max(ref_frames / ref_chars, 7.4)
 
-        with self._lock:
-            for ch_text in chunks:
-                gen_bytes = max(2, len(ch_text.encode("utf-8")))
-                local_spd = spd * 0.42 if gen_bytes < 10 else spd
-                est_gen_frames = int(round(char_rate * gen_bytes / local_spd)) + 6
-                total_dur = max(ref_frames + 24, ref_frames + est_gen_frames)
-                combined = list(ref_text_norm + " " + ch_text)
+            for chunk_txt in chunks:
+                full_text = convert_char_to_pinyin([norm_ref_p + chunk_txt])
+                gen_chars = max(len(chunk_txt), 1)
+                est_gen_frames = max(int(char_rate * gen_chars * 1.22 / spd) + 24, 60)
+                dur = ref_frames + est_gen_frames
 
-                with torch.inference_mode():
-                    mel_out, _ = self._cfm.sample(
-                        cond=ref_t,
-                        text=[combined],
-                        duration=total_dur,
-                        steps=eff_steps,
+                amp_ctx = (
+                    torch.amp.autocast(self.device.type, dtype=torch.bfloat16)
+                    if self.use_bf16
+                    else torch.inference_mode()
+                )
+                with amp_ctx:
+                    mel, _ = self._cfm.sample(
+                        cond=mel_ref,
+                        text=full_text,
+                        duration=dur,
+                        steps=nfe,
                         cfg_strength=2.0,
                         sway_sampling_coef=-1.0,
                     )
-                    mel_gen = mel_out[:, ref_frames:, :].permute(0, 2, 1).float()
-                    wav_chunk = self._vocoder.decode(mel_gen).squeeze().detach().cpu().numpy().astype(np.float32)
+                if self.device.type == "xpu":
+                    torch.xpu.synchronize()
 
-                if rms < target_rms:
-                    wav_chunk = wav_chunk * (rms / target_rms)
-                if len(wav_chunk) > 480:
-                    fade = np.linspace(0.0, 1.0, 240, dtype=np.float32)
-                    wav_chunk[:240] *= fade
-                    wav_chunk[-240:] *= fade[::-1]
-                rendered.append(wav_chunk)
+                mel_gen = mel[:, ref_frames:, :].float().permute(0, 2, 1).cpu()
+                wav_c = self._vocoder.decode(mel_gen).squeeze().detach().numpy().astype(np.float32)
+                sos = signal.butter(2, 75.0, btype="highpass", fs=24000, output="sos")
+                wav_c = signal.sosfilt(sos, wav_c.astype(np.float64)).astype(np.float32)
+                # Trim silent trailing padding & apply soft 20ms taper so end doesn't pop
+                nz_out = np.flatnonzero(np.abs(wav_c) > 0.015)
+                if len(nz_out):
+                    end_idx = min(len(wav_c), int(nz_out[-1]) + 2880)
+                    wav_c = wav_c[:end_idx].copy()
+                    fade = min(480, len(wav_c) // 6)
+                    if fade > 8:
+                        wav_c[-fade:] *= np.linspace(1.0, 0.0, fade, dtype=np.float32)
+                wav_segments.append(wav_c)
 
-        if hasattr(torch, "xpu") and self.device.type == "xpu":
-            torch.xpu.synchronize()
+        if len(wav_segments) == 1:
+            final_wav = wav_segments[0]
+        else:
+            gap = np.zeros(int(0.10 * 24000), dtype=np.float32)
+            joined = []
+            for idx, seg in enumerate(wav_segments):
+                if idx > 0:
+                    joined.append(gap)
+                joined.append(seg)
+            final_wav = np.concatenate(joined).astype(np.float32)
 
-        gap = np.zeros(int(self.sr * 0.12), dtype=np.float32)
-        full = rendered[0] if len(rendered) == 1 else np.concatenate([x for seg in rendered for x in (seg, gap)][:-1])
-
-        sos_hp = signal.butter(2, 75.0, btype="highpass", fs=self.sr, output="sos")
-        full = signal.sosfilt(sos_hp, full.astype(np.float64)).astype(np.float32)
-
-        peak = float(np.max(np.abs(full)))
-        if peak > 1e-5:
-            full = full * (0.86 / max(peak, 0.86))
-        full = (0.90 * np.tanh(full / 0.90)).astype(np.float32)
+        peak = float(np.max(np.abs(final_wav))) if len(final_wav) else 0.0
+        if peak > 1e-4:
+            final_wav = np.tanh(final_wav / max(peak, 1e-4) * 1.05).astype(np.float32) * 0.88
 
         elapsed = time.perf_counter() - t0
-        return full, self.sr, gen_text_norm, ref_text_norm, elapsed
+        return final_wav, 24000, norm_gen, norm_ref.strip(), round(elapsed, 2)

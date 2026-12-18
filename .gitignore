@@ -10,9 +10,12 @@ tmp*/
 
 # Large binary weights (>100MB GitHub limit) & third-party driver installer
 models/*.onnx
+models/*.pth
+models/*.pt
 models/cloner/
+models/meanvc2/*.pt
+models/meanvc2/*.pth
+models/meanvc2/*.safetensors
+models/rvc_v2/
 voices/
-vendor/seed_vc/campplus_cn_common.bin
-vendor/seed_vc/assets/
-vendor/seed_vc/examples/
 drivers/

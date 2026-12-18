@@ -20,6 +20,8 @@ if (!(Test-Path ".venv\Scripts\python.exe")) {
     uv venv --python 3.12 .venv
 }
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
+uv pip uninstall --python .venv\Scripts\python.exe onnxruntime 2>$null
+uv pip install --python .venv\Scripts\python.exe --force-reinstall onnxruntime-directml --no-deps
 
 # 3. Compile native CoreAudio mic/speaker switcher
 New-Item -ItemType Directory -Force -Path "models", "drivers\vbcable", "src\bin" | Out-Null
@@ -47,19 +49,11 @@ if (-not $vcInstalled) {
     }
 }
 
-# Optional large AI RVC base models (~406 MB)
-if (!(Test-Path "models\fcpe.onnx") -or !(Test-Path "models\contentvec.onnx")) {
-    $ansAi = Read-Host "Download optional AI RVC base models (~406 MB)? Main Crystal HD Female/Male voices work WITHOUT this! [y/N]"
-    if ($ansAi -match "^[yY]") {
-        if (!(Test-Path "models\fcpe.onnx")) {
-            Write-Host "Downloading FCPE pitch model..."
-            curl.exe -L "https://huggingface.co/Scicom-intl/fcpe-onnx/resolve/main/fcpe.onnx" -o "models\fcpe.onnx"
-        }
-        if (!(Test-Path "models\contentvec.onnx")) {
-            Write-Host "Downloading ContentVec ONNX model..."
-            curl.exe -L "https://huggingface.co/Yasuo414/ContentVec-ONNX/resolve/main/contentvec_756.onnx" -o "models\contentvec.onnx"
-        }
-        Write-Host "Note: Place any RVC v2 .onnx model at models\indian_female.onnx to use the optional Female AI (RVC) card." -ForegroundColor Yellow
+# AI RVC v2 + MeanVC2 + IndicF5-Hinglish models
+if (!(Test-Path "models\fcpe.onnx") -or !(Test-Path "models\rvc_v2\tamil_female_v2.pth")) {
+    $ansAi = Read-Host "Download neural RVC v2 + MeanVC2 + Hinglish TTS models (~3.7 GB)? [Y/n]"
+    if ($ansAi -eq "" -or $ansAi -match "^[yY]") {
+        .venv\Scripts\python.exe -m src.bootstrap_models --root . --cloner
     }
 }
 

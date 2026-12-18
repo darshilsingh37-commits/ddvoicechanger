@@ -1,4 +1,4 @@
-"""Download any missing voice-changer or zero-shot cloner model weights cleanly."""
+"""Download any missing RVC v2, MeanVC2 real-time cloner, or IndicF5-Hinglish model weights."""
 
 from __future__ import annotations
 
@@ -12,11 +12,21 @@ def _download(url: str, dest: Path) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     print(f"Downloading {dest.name}...", flush=True)
-    req = urllib.request.Request(url, headers={"User-Agent": "ddvoicechanger-installer/1.0"})
-    with urllib.request.urlopen(req, timeout=120) as resp, open(tmp, "wb") as f:
+    req = urllib.request.Request(url, headers={"User-Agent": "ddvoicechanger-installer/2.0"})
+    with urllib.request.urlopen(req, timeout=180) as resp, open(tmp, "wb") as f:
         shutil.copyfileobj(resp, f, length=1024 * 256)
     tmp.replace(dest)
     print(f"  Saved {dest.name} ({dest.stat().st_size / (1024 * 1024):.1f} MB)", flush=True)
+
+
+def _hf_sync(repo_id: str, filename: str, dest: Path) -> None:
+    if dest.exists() and dest.stat().st_size > 0:
+        return
+    from huggingface_hub import hf_hub_download
+
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    cached = hf_hub_download(repo_id, filename)
+    shutil.copy2(cached, dest)
 
 
 def main() -> int:
@@ -27,61 +37,53 @@ def main() -> int:
 
     root = Path(args.root).resolve()
     models = root / "models"
+    rvc_dir = models / "rvc_v2"
+    mvc_dir = models / "meanvc2"
+    f5_dir = models / "cloner" / "indicf5_hinglish"
     models.mkdir(parents=True, exist_ok=True)
 
-    # 1. Core DirectML RVC base models (FCPE pitch + ContentVec)
+    # 1. Core Neural RVC v2 + DirectML FCPE models (all 4 studio voices + Clean DF3)
     fcpe = models / "fcpe.onnx"
     if not fcpe.exists():
         _download("https://huggingface.co/Scicom-intl/fcpe-onnx/resolve/main/fcpe.onnx", fcpe)
-    cv = models / "contentvec.onnx"
-    if not cv.exists():
-        _download("https://huggingface.co/Yasuo414/ContentVec-ONNX/resolve/main/contentvec_756.onnx", cv)
+
+    _hf_sync("lengyue233/content-vec-best", "pytorch_model.bin", rvc_dir / "hubert_base.bin")
+    _hf_sync("lone17k/tamil-female-rvc-v2", "tamil_female_v2.pth", rvc_dir / "tamil_female_v2.pth")
+    _hf_sync("ampixa/nepali-rvc-voices-v1", "voices/ne_rvc_f01/ne_rvc_f01_v1.pth", rvc_dir / "ne_rvc_f01.pth")
+    _hf_sync("ampixa/nepali-rvc-voices-v1", "voices/ne_rvc_f02/ne_rvc_f02_v1.pth", rvc_dir / "ne_rvc_f02.pth")
+    _hf_sync("ampixa/nepali-rvc-voices-v1", "voices/ne_rvc_m01/ne_rvc_m01_v1.pth", rvc_dir / "ne_rvc_m01.pth")
+
+    # Pre-warm DeepFilterNet3 denoiser model cache
+    try:
+        from deepfilter_stream import DeepFilterModel
+        DeepFilterModel()
+    except Exception:
+        pass
 
     if not args.cloner:
-        print("Core voice models ready.", flush=True)
+        print("Core neural voice models ready.", flush=True)
         return 0
 
-    # 2. Cloner models (F5-Hindi-24KHz + Seed-VC + CAMPPlus + HiFT + HF caches)
-    from huggingface_hub import hf_hub_download
+    # 2. MeanVC2 Causal Real-Time Zero-Shot Cloner + IndicF5-Hinglish TTS
+    _hf_sync("ASLP-lab/MeanVC2", "config_120ms_40ms.json", mvc_dir / "config_120ms_40ms.json")
+    _hf_sync("ASLP-lab/MeanVC2", "meanvc2_120ms_40ms.safetensors", mvc_dir / "meanvc2_120ms_40ms.safetensors")
+    _hf_sync("ASLP-lab/MeanVC2", "fastu2pp_160ms.pt", mvc_dir / "fastu2pp_160ms.pt")
+    _hf_sync("ASLP-lab/MeanVC2", "vocos.pt", mvc_dir / "vocos.pt")
+    _hf_sync("lmzjms/wavlm-large", "wavlm_large_finetune.pth", mvc_dir / "wavlm_large_finetune.pth")
 
-    f5_dir = models / "cloner" / "f5_hindi"
-    f5_dir.mkdir(parents=True, exist_ok=True)
-    if not (f5_dir / "model_2500000.safetensors").exists():
-        p = hf_hub_download("SPRINGLab/F5-Hindi-24KHz", "model_2500000.safetensors")
-        shutil.copy2(p, f5_dir / "model_2500000.safetensors")
-    if not (f5_dir / "vocab.txt").exists():
-        p = hf_hub_download("SPRINGLab/F5-Hindi-24KHz", "vocab.txt")
-        shutil.copy2(p, f5_dir / "vocab.txt")
+    _hf_sync("Saravananravi/indicf5-hinglish", "config.json", f5_dir / "config.json")
+    _hf_sync("Saravananravi/indicf5-hinglish", "model.safetensors", f5_dir / "model.safetensors")
+    _hf_sync("Aditya02/IndicF5", "checkpoints/vocab.txt", f5_dir / "vocab.txt")
 
-    seed_dir = models / "cloner" / "seed_vc"
-    seed_dir.mkdir(parents=True, exist_ok=True)
-    if not (seed_dir / "DiT_uvit_tat_xlsr_ema.pth").exists():
-        p = hf_hub_download("Plachta/Seed-VC", "DiT_uvit_tat_xlsr_ema.pth")
-        shutil.copy2(p, seed_dir / "DiT_uvit_tat_xlsr_ema.pth")
-    if not (seed_dir / "config_dit_mel_seed_uvit_xlsr_tiny.yml").exists():
-        p = hf_hub_download("Plachta/Seed-VC", "config_dit_mel_seed_uvit_xlsr_tiny.yml")
-        shutil.copy2(p, seed_dir / "config_dit_mel_seed_uvit_xlsr_tiny.yml")
-    if not (seed_dir / "hift.pt").exists():
-        p = hf_hub_download("FunAudioLLM/CosyVoice-300M", "hift.pt")
-        shutil.copy2(p, seed_dir / "hift.pt")
-
-    camp = root / "vendor" / "seed_vc" / "campplus_cn_common.bin"
-    if not camp.exists():
-        camp.parent.mkdir(parents=True, exist_ok=True)
-        p = hf_hub_download("funasr/campplus", "campplus_cn_common.bin")
-        shutil.copy2(p, camp)
-
-    # Pre-cache HuggingFace encoders & vocoder used offline during calls
-    from transformers import AutoProcessor, Wav2Vec2FeatureExtractor, Wav2Vec2Model, WhisperForConditionalGeneration
+    # Pre-cache vocoder & speech recognizer used offline during calls
+    from transformers import AutoProcessor, WhisperForConditionalGeneration
     from vocos import Vocos
 
-    print("Caching XLS-R, Vocos, and Whisper-small...", flush=True)
+    print("Caching Vocos-mel-24khz and Whisper-small...", flush=True)
     Vocos.from_pretrained("charactr/vocos-mel-24khz")
-    Wav2Vec2FeatureExtractor.from_pretrained("facebook/wav2vec2-xls-r-300m")
-    Wav2Vec2Model.from_pretrained("facebook/wav2vec2-xls-r-300m", use_safetensors=False)
     AutoProcessor.from_pretrained("openai/whisper-small")
     WhisperForConditionalGeneration.from_pretrained("openai/whisper-small")
-    print("All AI Cloner & Voice Changer models ready!", flush=True)
+    print("All Neural RVC v2, MeanVC2, and IndicF5-Hinglish models ready!", flush=True)
     return 0
 
 

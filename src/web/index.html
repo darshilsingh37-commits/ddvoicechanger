@@ -41,8 +41,7 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      background: rgba(17, 24, 39, 0.78);
-      backdrop-filter: blur(14px);
+      background: rgba(17, 24, 39, 0.94);
       border: 1px solid var(--border);
       border-radius: 16px;
       padding: 14px 18px;
@@ -178,6 +177,14 @@
       box-shadow: 0 0 0 1px #f43f5e, 0 10px 26px rgba(244,63,94,0.22);
     }
     .voice-card.neutral .v-badge { background: rgba(148,163,184,0.16); color: #cbd5e1; }
+    .voice-card.loading {
+      border-color: #f59e0b;
+      box-shadow: 0 0 0 1px rgba(245, 158, 11, 0.65);
+    }
+    .voice-card.loading .v-badge {
+      background: rgba(245, 158, 11, 0.25);
+      color: #fde68a;
+    }
     .v-title { font-size: 14px; font-weight: 700; }
     .v-desc { font-size: 11.5px; color: var(--muted); line-height: 1.35; }
     .v-card-foot { display: flex; align-items: center; justify-content: flex-end; margin-top: auto; padding-top: 4px; }
@@ -251,7 +258,13 @@
     .vu-group { display: flex; flex-direction: column; gap: 8px; }
     .vu-row { display: grid; grid-template-columns: 64px 1fr 48px; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); }
     .vu-track { height: 8px; border-radius: 999px; background: #0f172a; overflow: hidden; }
-    .vu-fill { height: 100%; width: 0%; border-radius: 999px; background: linear-gradient(90deg, #3b82f6, #60a5fa); transition: width 0.05s linear; }
+    .vu-fill {
+      height: 100%; width: 100%; border-radius: 999px;
+      background: linear-gradient(90deg, #3b82f6, #60a5fa);
+      transform-origin: left center; transform: scaleX(0);
+      will-change: transform;
+      transition: transform 0.05s linear;
+    }
     .vu-fill.out { background: linear-gradient(90deg, #16a34a, #4ade80); }
     /* Routing */
     .routing-grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 12px; }
@@ -388,39 +401,39 @@
     <section id="tab-studio" class="tab-panel active">
       <div class="voices-grid">
         <div class="voice-card hd" data-mode="indian_female" role="button" tabindex="0">
-          <span class="v-badge">Crystal HD</span>
+          <span class="v-badge">RVC v2 · 40k XPU</span>
           <div class="v-title">Indian Female</div>
-          <div class="v-desc">Zero-distortion studio pitch &amp; formant vocoder</div>
+          <div class="v-desc">Natural neural Indian female voice on Intel Arc XPU</div>
           <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="indian_female">🎙 Record</button></div>
         </div>
         <div class="voice-card active" data-mode="deep_bass" role="button" tabindex="0">
-          <span class="v-badge">DSP · &lt;15ms</span>
+          <span class="v-badge">RVC v2 · 48k XPU</span>
           <div class="v-title">Deep Bass Male</div>
-          <div class="v-desc">Zero-garble WSOLA baritone depth + chest warmth</div>
+          <div class="v-desc">Rich natural baritone neural male voice on Intel Arc XPU</div>
           <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="deep_bass">🎙 Record</button></div>
         </div>
         <div class="voice-card" data-mode="broadcast" role="button" tabindex="0">
-          <span class="v-badge">DSP · &lt;10ms</span>
+          <span class="v-badge">Studio · &lt;1ms</span>
           <div class="v-title">Broadcast Studio</div>
           <div class="v-desc">Crisp podcast clarity, proximity bass &amp; compressor</div>
           <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="broadcast">🎙 Record</button></div>
         </div>
         <div class="voice-card ai" data-mode="indian_female_ai" role="button" tabindex="0">
-          <span class="v-badge">AI · DirectML</span>
+          <span class="v-badge">RVC v2 · 48k XPU</span>
           <div class="v-title">Indian Female AI</div>
-          <div class="v-desc">Natural neural RVC v2 voice (fast 200ms GPU lock)</div>
+          <div class="v-desc">Soft expressive Indian girl neural RVC v2 voice</div>
           <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="indian_female_ai">🎙 Record</button></div>
         </div>
         <div class="voice-card genz" data-mode="genz_cutie" role="button" tabindex="0">
-          <span class="v-badge">AI · GenZ Cute</span>
+          <span class="v-badge">RVC v2 · GenZ</span>
           <div class="v-title">GenZ Cutie</div>
-          <div class="v-desc">Bright bubbly young Indian girl tone (+12.5 st)</div>
+          <div class="v-desc">Airy bright 16yo Indian girl neural voice (+11.5 st)</div>
           <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="genz_cutie">🎙 Record</button></div>
         </div>
         <div class="voice-card neutral" data-mode="bypass" role="button" tabindex="0">
-          <span class="v-badge">Bypass</span>
+          <span class="v-badge">DF3 Neural</span>
           <div class="v-title">Clean Mic</div>
-          <div class="v-desc">Natural voice passthrough with background noise gate</div>
+          <div class="v-desc">DeepFilterNet3 noise-free passthrough (no room hum)</div>
           <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="bypass">🎙 Record</button></div>
         </div>
       </div>
@@ -451,8 +464,8 @@
           </div>
           <div class="slider-row">
             <span>Noise Gate</span>
-            <input id="gateSlider" type="range" min="-65" max="-25" step="1" value="-45" />
-            <span id="gateVal" class="slider-val">-45 dB</span>
+            <input id="gateSlider" type="range" min="-65" max="-25" step="1" value="-54" />
+            <span id="gateVal" class="slider-val">-54 dB</span>
           </div>
           <div class="slider-row">
             <span>AI Chunk</span>
@@ -460,7 +473,6 @@
               <button class="chunk-pill" data-ms="120">120 ms</button>
               <button class="chunk-pill" data-ms="160">160 ms</button>
               <button class="chunk-pill active" data-ms="200">200 ms</button>
-              <button class="chunk-pill" data-ms="240">240 ms</button>
             </div>
             <span class="slider-val"></span>
           </div>
@@ -543,8 +555,8 @@
       <div class="cloner-top">
         <div class="card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <div class="card-title">Clone Sample Voice (Seed-VC · Exact Ditto)</div>
-            <span id="clonerDeviceBadge" style="font-size:11px;color:#86efac;font-weight:600;">Intel Arc XPU</span>
+            <div class="card-title">Clone Sample Voice (MeanVC2 · Real-Time)</div>
+            <span id="clonerDeviceBadge" style="font-size:11px;color:#86efac;font-weight:600;">MeanVC2 + Arc XPU</span>
           </div>
           <div class="field">
             <label>Voice Name</label>
@@ -571,8 +583,9 @@
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
             <label class="switch-lbl"><input id="cloneConsent" type="checkbox" checked /> I have speaker consent</label>
             <div class="chunk-pills" id="seedStepsPills">
-              <button class="chunk-pill active" data-steps="4">Fast Call (4)</button>
-              <button class="chunk-pill" data-steps="6">Ditto HD (6)</button>
+              <button class="chunk-pill active" data-steps="2">Fast Call (2)</button>
+              <button class="chunk-pill" data-steps="3">Balanced (3)</button>
+              <button class="chunk-pill" data-steps="4">Studio HD (4)</button>
             </div>
           </div>
           <div style="display:flex;gap:8px;flex-wrap:wrap;">
@@ -584,7 +597,7 @@
         </div>
 
         <div class="card">
-          <div class="card-title">Hinglish Text → Exact Same Voice Message (F5-Hindi)</div>
+          <div class="card-title">Hinglish Text → Exact Same Voice Message (IndicF5-Hinglish)</div>
           <div class="field">
             <label>Target Added Voice</label>
             <select id="ttsVoiceSelect"></select>
@@ -681,7 +694,7 @@
       updateCallUI(s.active_call_app, s.call_prompt_pending, s.default_mic_is_virtual);
 
       updateRunningUI(s.running, s.active_call_app);
-      updateModeUI(s.mode, s.pitch, s.formant, s.gate_db, s.block_ms);
+      updateModeUI(s.mode, s.pitch, s.formant, s.gate_db, s.block_ms, s.loading_mode || "");
       updateAiBadge(s.rvc_status, s.rvc_provider);
 
       const inSel = $("#inSelect");
@@ -728,13 +741,16 @@
         : `Standby · Normal Mic${activeCloneName}`;
     }
 
-    function updateModeUI(mode, pitch, formant, gateDb, blockMs) {
-      renderAddedVoicesUI();
-      $$(".voice-card").forEach((c) => c.classList.toggle("active", c.dataset.mode === mode));
+    function updateModeUI(mode, pitch, formant, gateDb, blockMs, loadingMode = "") {
+      renderAddedVoicesUI(loadingMode);
+      $$(".voice-card").forEach((c) => {
+        c.classList.toggle("active", c.dataset.mode === mode);
+        c.classList.toggle("loading", !!loadingMode && c.dataset.mode === loadingMode);
+      });
       $("#pitchSlider").value = pitch;
       $("#pitchVal").textContent = `${pitch >= 0 ? "+" : ""}${Number(pitch).toFixed(1)} st`;
       $("#formantSlider").value = formant;
-      $("#formantSlider").disabled = mode === "indian_female_ai" || mode.startsWith("clone:") || (mode === "genz_cutie" && state?.rvc_status === "ready");
+      $("#formantSlider").disabled = mode.startsWith("clone:");
       $("#pitchSlider").disabled = mode.startsWith("clone:");
       $("#formantVal").textContent = `${formant >= 0 ? "+" : ""}${Number(formant).toFixed(1)} st`;
       $("#gateSlider").value = gateDb;
@@ -746,16 +762,16 @@
     function updateAiBadge(status, provider) {
       const el = $("#aiBadge");
       if (status === "ready") {
-        el.textContent = `AI Ready (${provider || "DirectML"})`;
+        el.textContent = `AI Ready (${provider || "Intel Arc XPU"})`;
         el.style.color = "#86efac";
       } else if (status === "optional") {
-        el.textContent = "Crystal HD Ready";
+        el.textContent = "Studio DSP Ready";
         el.style.color = "#86efac";
       } else if (status === "error") {
         el.textContent = "AI Model Error";
         el.style.color = "#fca5a5";
       } else {
-        el.textContent = "AI: Warming up DirectML...";
+        el.textContent = "AI: Warming up RVC v2 (XPU)...";
         el.style.color = "#a5b4fc";
       }
     }
@@ -840,9 +856,15 @@
 
     $$(".voice-card").forEach((card) => {
       card.addEventListener("click", async () => {
+        const targetMode = card.dataset.mode;
         try {
-          const res = await api("/api/mode", "POST", { mode: card.dataset.mode });
-          updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
+          const res = await api("/api/mode", "POST", { mode: targetMode });
+          if (state) {
+            state.mode = res.mode;
+            state.loading_mode = res.loading_mode || "";
+            state.block_ms = res.block_ms || state.block_ms || 120;
+          }
+          updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200, res.loading_mode || "");
         } catch (err) {
           alert(err.message);
         }
@@ -986,29 +1008,44 @@
 
     const canvas = $("#viz");
     const ctx = canvas.getContext("2d");
+    const vizGrad = ctx.createLinearGradient(0, 8, 0, canvas.height - 8);
+    vizGrad.addColorStop(0, "#8b5cf6");
+    vizGrad.addColorStop(1, "#3b82f6");
+    ctx.fillStyle = vizGrad;
+
     function drawViz() {
       const w = canvas.width;
       const h = canvas.height;
+      let anyActive = false;
       ctx.clearRect(0, 0, w, h);
+      ctx.fillStyle = vizGrad;
       const count = spectrumSmooth.length;
       const barW = (w - 24) / count;
       for (let i = 0; i < count; i++) {
         spectrumSmooth[i] += (spectrumTarget[i] - spectrumSmooth[i]) * 0.35;
+        if (spectrumSmooth[i] > 0.005 || spectrumTarget[i] > 0.005) anyActive = true;
         const val = Math.max(0.04, spectrumSmooth[i]);
         const bh = val * (h - 16);
         const x = 12 + i * barW + 2;
         const y = h - 8 - bh;
-        const grad = ctx.createLinearGradient(0, y, 0, h - 8);
-        grad.addColorStop(0, "#8b5cf6");
-        grad.addColorStop(1, "#3b82f6");
-        ctx.fillStyle = grad;
         ctx.beginPath();
         ctx.roundRect(x, y, Math.max(4, barW - 4), bh, 4);
         ctx.fill();
       }
-      requestAnimationFrame(drawViz);
+      if (state?.running || anyActive) {
+        requestAnimationFrame(drawViz);
+      } else {
+        vizRafRunning = false;
+      }
     }
+    let vizRafRunning = true;
     requestAnimationFrame(drawViz);
+
+    const _uiCache = {
+      running: null, callApp: null, micVert: null, prompt: null,
+      mon: null, recKey: "", aiKey: "", inDb: null, outDb: null,
+      lat: "", err: "", mode: "", loadMode: "",
+    };
 
     function connectWS() {
       const proto = location.protocol === "https:" ? "wss:" : "ws:";
@@ -1016,32 +1053,87 @@
       ws.onmessage = (ev) => {
         const d = JSON.parse(ev.data);
         if (state) {
+          const modeChanged = d.mode && (d.mode !== state.mode || (d.loading_mode || "") !== (state.loading_mode || ""));
           state.running = d.running;
           state.active_call_app = d.active_call_app;
           state.recording = !!d.recording;
           state.recording_mode = d.recording_mode || "";
-          updateRunningUI(d.running, d.active_call_app);
-          if (d.error) {
-            const txt = $("#statusText");
-            txt.textContent = `Audio Error: ${d.error}`;
-            txt.style.color = "#fca5a5";
-          } else {
-            $("#statusText").style.color = "";
+          state.loading_mode = d.loading_mode || "";
+
+          if (d.running && !vizRafRunning) {
+            vizRafRunning = true;
+            requestAnimationFrame(drawViz);
           }
-          updateCallUI(d.active_call_app, d.call_prompt_pending, d.default_mic_is_virtual);
-          if (typeof d.monitor_enabled === "boolean") updateHearMyselfUI(d.monitor_enabled);
-          updateRecordButtons(!!d.recording, d.recording_mode || "", d.recording_sec || 0);
+
+          if (modeChanged) {
+            state.mode = d.mode;
+            state.pitch = d.pitch;
+            state.formant = d.formant;
+            state.gate_db = d.gate_db;
+            state.block_ms = d.block_ms || state.block_ms || 120;
+            updateModeUI(d.mode, d.pitch, d.formant, d.gate_db, state.block_ms, state.loading_mode);
+          } else if (_uiCache.running !== d.running || _uiCache.callApp !== d.active_call_app) {
+            _uiCache.running = d.running;
+            _uiCache.callApp = d.active_call_app;
+            updateRunningUI(d.running, d.active_call_app);
+          }
+
+          if (d.error !== _uiCache.err) {
+            _uiCache.err = d.error || "";
+            const txt = $("#statusText");
+            if (d.error) {
+              txt.textContent = `Audio Error: ${d.error}`;
+              txt.style.color = "#fca5a5";
+            } else {
+              txt.style.color = "";
+              updateRunningUI(d.running, d.active_call_app);
+            }
+          }
+          if (_uiCache.prompt !== d.call_prompt_pending || _uiCache.micVert !== d.default_mic_is_virtual || _uiCache.callApp !== d.active_call_app) {
+            _uiCache.prompt = d.call_prompt_pending;
+            _uiCache.micVert = d.default_mic_is_virtual;
+            updateCallUI(d.active_call_app, d.call_prompt_pending, d.default_mic_is_virtual);
+          }
+          if (typeof d.monitor_enabled === "boolean" && _uiCache.mon !== d.monitor_enabled) {
+            _uiCache.mon = d.monitor_enabled;
+            updateHearMyselfUI(d.monitor_enabled);
+          }
+          const recKey = `${!!d.recording}|${d.recording_mode || ""}|${Math.floor(d.recording_sec || 0)}`;
+          if (recKey !== _uiCache.recKey) {
+            _uiCache.recKey = recKey;
+            updateRecordButtons(!!d.recording, d.recording_mode || "", d.recording_sec || 0);
+          }
         }
-        updateAiBadge(d.rvc_status, d.rvc_provider);
-        const inPct = Math.max(0, Math.min(100, ((d.in_db + 60) / 60) * 100));
-        const outPct = Math.max(0, Math.min(100, ((d.out_db + 60) / 60) * 100));
-        $("#inVu").style.width = `${inPct}%`;
-        $("#outVu").style.width = `${outPct}%`;
-        $("#inDb").textContent = `${Math.round(d.in_db)} dB`;
-        $("#outDb").textContent = `${Math.round(d.out_db)} dB`;
-        $("#latencyPill").textContent = d.running
-          ? `Proc: ${d.proc_ms.toFixed(1)} ms / ${d.block_ms} ms`
-          : "Latency: -- ms";
+        const aiKey = `${d.rvc_status}|${d.rvc_provider}|${d.loading_label || ""}`;
+        if (aiKey !== _uiCache.aiKey) {
+          _uiCache.aiKey = aiKey;
+          if (d.loading_label) {
+            const el = $("#aiBadge");
+            el.textContent = `Switching: ${d.loading_label}...`;
+            el.style.color = "#fde68a";
+          } else {
+            updateAiBadge(d.rvc_status, d.rvc_provider);
+          }
+        }
+        const inR = Math.round(d.in_db);
+        const outR = Math.round(d.out_db);
+        if (inR !== _uiCache.inDb) {
+          _uiCache.inDb = inR;
+          const inScale = Math.max(0, Math.min(1, (d.in_db + 60) / 60));
+          $("#inVu").style.transform = `scaleX(${inScale.toFixed(3)})`;
+          $("#inDb").textContent = `${inR} dB`;
+        }
+        if (outR !== _uiCache.outDb) {
+          _uiCache.outDb = outR;
+          const outScale = Math.max(0, Math.min(1, (d.out_db + 60) / 60));
+          $("#outVu").style.transform = `scaleX(${outScale.toFixed(3)})`;
+          $("#outDb").textContent = `${outR} dB`;
+        }
+        const latTxt = d.running ? `Proc: ${d.proc_ms.toFixed(1)} ms / ${d.block_ms} ms` : "Latency: -- ms";
+        if (latTxt !== _uiCache.lat) {
+          _uiCache.lat = latTxt;
+          $("#latencyPill").textContent = latTxt;
+        }
         spectrumTarget = d.spectrum || spectrumTarget;
       };
       ws.onclose = () => setTimeout(connectWS, 1000);
@@ -1049,7 +1141,7 @@
 
     let clonedVoices = [];
 
-    function renderAddedVoicesUI() {
+    function renderAddedVoicesUI(loadingMode = "") {
       const box = $("#addedVoicesList");
       const studioGrid = $("#studioClonedGrid");
       const sel = $("#ttsVoiceSelect");
@@ -1076,21 +1168,25 @@
         if (studioGrid) {
           const modeId = `clone:${v.voice_id}`;
           const sCard = document.createElement("div");
-          sCard.className = "voice-card ai" + (isActive ? " active" : "");
+          const isLoading = !!loadingMode && loadingMode === modeId;
+          sCard.className = "voice-card ai" + (isActive ? " active" : "") + (isLoading ? " loading" : "");
           sCard.dataset.mode = modeId;
           sCard.setAttribute("role", "button");
           sCard.tabIndex = 0;
           sCard.innerHTML = `
             <span class="v-badge">${v.permanent ? "Cloned · Saved" : "Cloned · Temp"} · ${v.duration_sec}s</span>
             <div class="v-title">${v.name.replace(/</g, "&lt;")}</div>
-            <div class="v-desc">${isActive ? "✓ Active in Voice Changer" : "Click to switch voice live"}</div>
+            <div class="v-desc">${isLoading ? "⏳ Warming MeanVC2..." : (isActive ? "✓ Active in Voice Changer" : "Click to switch voice live")}</div>
             <div class="v-card-foot"><button type="button" class="v-rec-btn" data-rec-mode="${modeId}">🎙 Record</button></div>
           `;
           sCard.onclick = async () => {
             try {
               const res = await api("/api/mode", "POST", { mode: modeId });
-              if (state) state.mode = res.mode;
-              updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
+              if (state) {
+                state.mode = res.mode;
+                state.loading_mode = res.loading_mode || "";
+              }
+              updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200, res.loading_mode || "");
               $("#ttsVoiceSelect").value = v.voice_id;
             } catch (e) { alert(e.message); }
           };
@@ -1124,8 +1220,11 @@
         card.querySelector(".act-use").onclick = async () => {
           try {
             const res = await api("/api/mode", "POST", { mode: `clone:${v.voice_id}` });
-            if (state) state.mode = res.mode;
-            updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200);
+            if (state) {
+              state.mode = res.mode;
+              state.loading_mode = res.loading_mode || "";
+            }
+            updateModeUI(res.mode, res.pitch, res.formant, res.gate_db, state?.block_ms || 200, res.loading_mode || "");
             $("#ttsVoiceSelect").value = v.voice_id;
           } catch (e) { alert(e.message); }
         };
@@ -1150,7 +1249,7 @@
             const r = await api("/api/cloner/delete", "POST", { voice_id: v.voice_id });
             clonedVoices = r.voices;
             if (state) state.mode = r.mode;
-            updateModeUI(r.mode, state?.pitch || 0, state?.formant || 0, state?.gate_db || -45, state?.block_ms || 200);
+            updateModeUI(r.mode, state?.pitch || 0, state?.formant || 0, state?.gate_db || -54, state?.block_ms || 200);
           } catch (e) { alert(e.message); }
         };
         box.appendChild(card);
@@ -1277,7 +1376,7 @@
         return null;
       }
       const activeStepBtn = $("#seedStepsPills .chunk-pill.active");
-      const steps = activeStepBtn ? Number(activeStepBtn.dataset.steps) : 4;
+      const steps = activeStepBtn ? Number(activeStepBtn.dataset.steps) : 2;
       let baseName = $("#cloneName").value.trim() || (file ? file.name.replace(/\.[^.]+$/, "") : "Custom Voice");
       if (currentAnalysis?.two_speakers && selectedSpeakerKey !== "full") {
         const tag = selectedSpeakerKey === "voice_a" ? "Voice A" : "Voice B";
@@ -1299,7 +1398,7 @@
       try {
         $("#addTempVoiceBtn").disabled = true;
         $("#addPermVoiceBtn").disabled = true;
-        setCloneStatus("Extracting exact voice fingerprint on Seed-VC...", "info");
+        setCloneStatus("Extracting DF3 clean voice fingerprint on MeanVC2...", "info");
         const resp = await fetch("/api/cloner/add", { method: "POST", body: fd });
         const data = await resp.json();
         if (!resp.ok) throw new Error(data.detail || "Clone failed");
@@ -1388,14 +1487,14 @@
           alert("Add/select a cloned voice first (choose a sample file and click + Use Temporarily).");
           return;
         }
-        status.textContent = "Generating ditto Hinglish voice message on F5-Hindi (Intel Arc XPU)...";
+        status.textContent = "Generating ditto Hinglish voice message on IndicF5-Hinglish (Intel Arc XPU)...";
         status.style.color = "var(--muted)";
         const res = await api("/api/cloner/tts", "POST", {
           voice_id: vid,
           text: txt,
           ref_text: $("#cloneRefText").value.trim(),
           speed: parseFloat($("#ttsSpeedSlider").value),
-          nfe_step: 24,
+          nfe_step: 28,
           play_in_call: $("#ttsSendCallCheck").checked,
         });
         const player = $("#ttsPlayer");

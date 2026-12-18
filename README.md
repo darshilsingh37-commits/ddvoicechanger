@@ -3,16 +3,16 @@
 Ultra-lightweight real-time voice changer for **Windows 10/11**, built for **WhatsApp, Discord, Telegram, and Phone Link** calls with **automatic call-aware mic switching**.
 
 ## Included Voices & Features
-1. **Indian Female (Crystal HD)** — Real-time WORLD vocoder (`DIO + CheapTrick + D4C` + SOLA). Shifts pitch & female vocal-tract formants while preserving **100% of your words and natural accent** (~35 ms compute, instant start).
-2. **Deep Bass Male** — `<15 ms` TD-WSOLA baritone depth + chest warmth & limiter.
-3. **Broadcast Studio** — `<10 ms` studio radio EQ, presence clarity, noise gate, and soft-knee compressor.
-4. **Indian Female AI (RVC)** — Neural RVC v2 ONNX conversion accelerated via DirectML.
-5. **GenZ Cutie** — Bright bubbly young Indian girl tone (`+12.5 st` RVC DirectML).
-6. **Clean Mic** — Natural passthrough with background noise gate.
-7. **Zero-Shot Voice Cloner & Hinglish Studio (`Seed-VC` + `F5-Hindi-24KHz`):**
+1. **Indian Female (RVC v2)** — Expressive 40 kHz neural RVC v2 voice accelerated on Intel Arc XPU + DirectML FCPE.
+2. **Deep Bass Male (RVC v2)** — Rich natural 48 kHz baritone male neural voice (zero metallic artifacts).
+3. **Broadcast Studio** — `< 1 ms` studio radio EQ, presence clarity, and dynamic leveler.
+4. **Indian Female AI (RVC v2)** — Soft expressive 48 kHz Indian girl neural voice on Intel Arc XPU.
+5. **GenZ Cutie (16yo AI)** — Airy bright 16yo young Indian girl RVC v2 voice (`+11.5 st`).
+6. **Clean Mic (DF3 Neural)** — 48 kHz DeepFilterNet3 neural noise suppressor eliminating background fan/room hum without cutting off soft speech.
+7. **Real-Time Zero-Shot Cloner & Hinglish Studio (`MeanVC2` + `IndicF5-Hinglish`):**
    - Upload **short (`0.5s–3s`) clips** or **long (`10–15 min`) call recordings** in **M4A, MP3, WAV, OGG, OPUS, AAC, FLAC, WEBM**.
-   - **Auto 2-Speaker Detection (`Voice A` vs `Voice B`):** Upload a 2-person call recording, listen ▶ to each separated speaker, and choose which speaker to copy (temporarily or saved permanently directly into Voice Studio!).
-   - **Hinglish Text → Ditto Voice Messages:** Type Hinglish/Hindi and generate voice messages in that exact cloned voice & accent.
+   - **Auto 2-Speaker Detection (`Voice A` vs `Voice B`):** Uses DF3 denoising + WavLM-Large ECAPA embeddings to cleanly isolate each speaker's natural turns.
+   - **Hinglish Text → Ditto Voice Messages:** Generates expressive Hindi & code-switched Hinglish voice messages in the exact cloned voice on Intel Arc XPU.
 
 ---
 

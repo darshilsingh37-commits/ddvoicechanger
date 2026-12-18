@@ -50,6 +50,9 @@ class CallOverlayManager:
             self._tray = None
         if self._root is not None:
             self._cmd_q.put(("quit",))
+        if self._ui_thread is not None and self._ui_thread.is_alive() and threading.current_thread() is not self._ui_thread:
+            self._ui_thread.join(timeout=1.5)
+        self._ui_thread = None
 
     def show_call_prompt(self, app_name: str, current_mode: str) -> None:
         self._selected_mode = current_mode
@@ -173,7 +176,11 @@ class CallOverlayManager:
                     kind = cmd[0]
                     _cancel_timer()
                     if kind == "quit":
-                        root.destroy()
+                        try:
+                            root.quit()
+                            root.destroy()
+                        except Exception:
+                            pass
                         return
                     elif kind == "hide":
                         root.withdraw()
@@ -230,4 +237,20 @@ class CallOverlayManager:
             root.after(80, _poll)
 
         root.after(80, _poll)
-        root.mainloop()
+        try:
+            root.mainloop()
+        finally:
+            self._root = None
+            mode_btns.clear()
+            for w in (primary_btn, sec_btn):
+                try:
+                    w.configure(command="")
+                except Exception:
+                    pass
+            try:
+                root.destroy()
+            except Exception:
+                pass
+            del root, outer, card, title_lbl, sub_lbl, pills_frame, primary_btn, sec_btn, _select_pill, _poll
+            import gc
+            gc.collect()

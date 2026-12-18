@@ -53,25 +53,25 @@ from src.audio_router import (
 from src.audio_io import configure_laptop_threads
 from src.call_monitor import CallMonitor
 from src.call_popup import CallOverlayManager
-from src.clone_vc_engine import SeedVCCloneEngine
 from src.dsp_engine import DSP_PRESETS, DSPEngine, DSPPreset
 from src.hinglish_tts_engine import HinglishTtsEngine
-from src.rvc_engine import RVCOnnxEngine
+from src.meanvc2_engine import MeanVC2CloneEngine
+from src.rvc_xpu_engine import RVC_V2_PRESETS, RVCXpuEngine
 from src.speaker_diarizer import SpeakerDiarizer
-from src.world_engine import WorldFemaleEngine
 
 ROOT_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT_DIR / "models"
 WEB_INDEX = Path(__file__).resolve().parent / "web" / "index.html"
 VBCABLE_EXE = ROOT_DIR / "drivers" / "vbcable" / "VBCABLE_Setup_x64.exe"
+RVC_MODES = set(RVC_V2_PRESETS.keys())
 
 MODE_LABELS = {
-    "indian_female": "Indian Female (Crystal HD)",
-    "deep_bass": "Deep Bass Male",
+    "indian_female": "Indian Female (RVC v2)",
+    "deep_bass": "Deep Bass Male (RVC v2)",
     "broadcast": "Broadcast Studio",
-    "indian_female_ai": "Indian Female AI (RVC)",
-    "genz_cutie": "GenZ Cutie (Indian AI)",
-    "bypass": "Clean Mic",
+    "indian_female_ai": "Indian Female AI (RVC v2)",
+    "genz_cutie": "GenZ Cutie (16yo AI)",
+    "bypass": "Clean Mic (DF3 Denoise)",
 }
 
 
@@ -80,9 +80,9 @@ class EngineState:
         configure_laptop_threads()
         self.router = AudioRouter()
         self.dsp = DSPEngine(sample_rate=48000)
-        self.world_female = WorldFemaleEngine()
-        self.clone_vc = SeedVCCloneEngine(ROOT_DIR)
-        self.diarizer = SpeakerDiarizer(ROOT_DIR)
+        self.clone_vc = MeanVC2CloneEngine(MODELS_DIR, ROOT_DIR / "voices")
+        self.clone_vc.load_saved_voices()
+        self.diarizer = SpeakerDiarizer(ROOT_DIR, clone_engine=self.clone_vc)
         self.hinglish_tts = HinglishTtsEngine(MODELS_DIR)
         self.last_tts_wav_path = ROOT_DIR / "voices" / "_last_hinglish_msg.wav"
         self.last_rec_wav_path = ROOT_DIR / "voices" / "_last_recorded_voice.wav"
@@ -95,15 +95,19 @@ class EngineState:
         self._auto_started_for_mon: bool = False
         dl_dir = Path.home() / "Downloads"
         self.last_save_dir: str = str(dl_dir if dl_dir.exists() else Path.home())
-        self.rvc: RVCOnnxEngine | None = None
+        self.rvc: RVCXpuEngine | None = None
         self.rvc_status = "loading"
         self.rvc_provider = ""
         self.rvc_error: str | None = None
+        self.loading_mode: str = ""
+        self.loading_label: str = ""
+        self._switch_seq: int = 0
+        self._switch_lock = threading.Lock()
 
         self.mode = "deep_bass"
         self.pitch = DSP_PRESETS["deep_bass"].pitch_semitones
         self.formant = DSP_PRESETS["deep_bass"].formant_semitones
-        self.gate_db = DSP_PRESETS["deep_bass"].gate_threshold_db
+        self.gate_db = -54.0
         self.block_ms = 200
         self.monitor_enabled = False
         self.denoise_enabled = True
@@ -195,24 +199,40 @@ class EngineState:
             self.monitor_name = matched_mon.name
 
     def preload_rvc(self) -> None:
-        required = ("contentvec.onnx", "fcpe.onnx", "indian_female.onnx")
+        required = (
+            "fcpe.onnx",
+            "rvc_v2/hubert_base.bin",
+            "rvc_v2/tamil_female_v2.pth",
+            "rvc_v2/ne_rvc_f01.pth",
+            "rvc_v2/ne_rvc_f02.pth",
+            "rvc_v2/ne_rvc_m01.pth",
+        )
         if any(not (MODELS_DIR / f).exists() for f in required):
             self.rvc_status = "optional"
             return
 
         def _run() -> None:
             try:
-                eng = RVCOnnxEngine(MODELS_DIR, "indian_female")
+                eng = RVCXpuEngine(MODELS_DIR)
+                init_pid = self.mode if self.mode in RVC_MODES else "deep_bass"
+                eng.set_preset(init_pid, apply_defaults=False)
                 self.rvc = eng
-                self.rvc_provider = "Intel Arc DirectML" if "Dml" in eng.active_provider else eng.active_provider
+                self.rvc_provider = eng.provider_name
+                if self.mode in RVC_MODES:
+                    self._apply_mode_sync(self.mode)
+                # Warm remaining presets so ALL 4 AI cards switch in <5 ms once AI Ready
+                for pid in RVC_MODES:
+                    if pid != init_pid and not self._shutting_down:
+                        try:
+                            eng.ensure_loaded(pid)
+                        except Exception:
+                            pass
                 self.rvc_status = "ready"
-                if self.mode in ("indian_female_ai", "genz_cutie"):
-                    self.apply_mode(self.mode)
             except Exception as exc:
                 self.rvc_error = str(exc)
                 self.rvc_status = "error"
-            # Also warm up Seed-VC if permanent cloned voices exist so clicking one plays live immediately
-            if len(self.clone_vc.profiles) > 0:
+            # Warm MeanVC2 in background if saved cloned voices exist
+            if len(self.clone_vc.profiles) > 0 and not self._shutting_down:
                 try:
                     self.clone_vc.ensure_loaded()
                 except Exception:
@@ -227,61 +247,100 @@ class EngineState:
             return f"{prof.name} (Clone)" if prof else "Cloned Voice"
         return MODE_LABELS.get(mode, mode)
 
-    def apply_mode(self, mode: str) -> None:
+    def _mode_needs_async_load(self, mode: str) -> bool:
+        if mode.startswith("clone:"):
+            vid = mode.split(":", 1)[1]
+            return (not self.clone_vc.is_ready) or (vid not in self.clone_vc._prompt_cache)
+        if mode in RVC_MODES:
+            if self.rvc is None:
+                return self.rvc_status == "loading"
+            return mode not in self.rvc._synthesizers
+        return False
+
+    def _apply_mode_sync(self, mode: str) -> None:
         self.router.last_error = None
         if mode.startswith("clone:"):
             vid = mode.split(":", 1)[1]
-            prof = self.clone_vc.select_voice(vid)
+            self.clone_vc.select_voice(vid)
             self.mode = mode
             self.pitch = 0.0
             self.formant = 0.0
             self.gate_db = self.clone_vc.gate_db
+            self.block_ms = self.clone_vc.block_ms
             self.router.set_gate_db(self.gate_db)
             self.router.set_processor(self.clone_vc.process)
             return
         if mode not in MODE_LABELS:
             raise ValueError(f"Unknown mode: {mode}")
-        if mode == "indian_female_ai" and self.rvc is None:
-            if self.rvc_status == "optional":
-                raise ValueError("Indian Female AI (RVC) models are not installed on this device.")
-            raise ValueError(self.rvc_error or "Indian Female AI (RVC) model is not ready yet.")
-        self.mode = mode
-        if mode == "indian_female":
-            self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-45.0)
-            self.pitch = self.world_female.cfg.pitch_shift
-            self.formant = self.world_female.cfg.formant_shift
-            self.gate_db = self.world_female.cfg.gate_db
-            self.world_female.reset()
-            self.router.set_gate_db(self.gate_db)
-            self.router.set_processor(self.world_female.process)
-        elif mode in ("indian_female_ai", "genz_cutie"):
+        if mode in RVC_MODES:
             if self.rvc is not None:
-                profile = "genz_cutie" if mode == "genz_cutie" else "indian_female"
-                self.rvc.set_profile(profile)
-                self.pitch = self.rvc.cfg.pitch_shift
-                self.gate_db = self.rvc.cfg.gate_db
-                self.block_ms = self.rvc.cfg.block_ms
-                self.rvc.reset()
+                self.rvc.set_preset(mode, apply_defaults=True)
+                if self.block_ms in (120, 160, 200):
+                    self.rvc.update_config(block_ms=self.block_ms)
+                self.mode = mode
+                self.pitch = self.rvc.pitch_shift
+                self.formant = self.rvc.formant_shift
+                self.gate_db = self.rvc.gate_db
+                self.block_ms = self.rvc.block_ms
                 self.router.set_gate_db(self.gate_db)
                 self.router.set_processor(self.rvc.process)
-            else:
-                # Friend-PC optional fallback for GenZ Cutie without RVC weights
-                self.world_female.update_config(pitch_shift=8.2, formant_shift=3.2, gate_db=-45.0)
-                self.pitch = self.world_female.cfg.pitch_shift
-                self.formant = self.world_female.cfg.formant_shift
-                self.gate_db = self.world_female.cfg.gate_db
-                self.world_female.reset()
-                self.router.set_gate_db(self.gate_db)
-                self.router.set_processor(self.world_female.process)
-        else:
-            p = DSP_PRESETS[mode]
-            self.pitch = p.pitch_semitones
-            self.formant = p.formant_semitones
-            self.gate_db = p.gate_threshold_db
-            self.dsp.reset()
-            self.dsp.set_preset(DSPPreset(**vars(p)))
-            self.router.set_gate_db(self.gate_db)
-            self.router.set_processor(self.dsp.process)
+                return
+            if self.rvc_status == "error":
+                raise ValueError(self.rvc_error or "Neural RVC v2 engine failed to initialize.")
+        # Broadcast, Clean Mic, or temporary DSP fallback while RVC warms up
+        dsp_key = mode if mode in DSP_PRESETS else "broadcast"
+        p = DSP_PRESETS[dsp_key]
+        self.mode = mode
+        self.pitch = p.pitch_semitones
+        self.formant = p.formant_semitones
+        self.gate_db = p.gate_threshold_db
+        self.dsp.reset()
+        self.dsp.set_preset(DSPPreset(**vars(p)))
+        self.router.set_gate_db(self.gate_db)
+        self.router.set_processor(self.dsp.process)
+
+    def apply_mode(self, mode: str, blocking: bool = True) -> bool:
+        """Apply voice mode cleanly; returns True if still warming up asynchronously."""
+        if not mode.startswith("clone:") and mode not in MODE_LABELS:
+            raise ValueError(f"Unknown mode: {mode}")
+        if mode.startswith("clone:") and mode.split(":", 1)[1] not in self.clone_vc.profiles:
+            raise ValueError(f"Unknown cloned voice: {mode}")
+
+        with self._switch_lock:
+            self._switch_seq += 1
+            seq = self._switch_seq
+
+        if blocking or not self._mode_needs_async_load(mode):
+            self.loading_mode = ""
+            self.loading_label = ""
+            self._apply_mode_sync(mode)
+            return False
+
+        self.loading_mode = mode
+        self.loading_label = self.get_mode_label(mode)
+
+        def _bg() -> None:
+            try:
+                # Wait briefly if initial RVC preload is in progress
+                deadline = time.time() + 25.0
+                while mode in RVC_MODES and self.rvc is None and self.rvc_status == "loading" and time.time() < deadline:
+                    if seq != self._switch_seq or self._shutting_down:
+                        return
+                    time.sleep(0.08)
+                if seq != self._switch_seq or self._shutting_down:
+                    return
+                self._apply_mode_sync(mode)
+                if self.router.running and self.active_call_app:
+                    self.overlay.show_active_pill(self.active_call_app, self.get_mode_label(self.mode))
+            except Exception as exc:
+                self.router.last_error = str(exc)
+            finally:
+                if seq == self._switch_seq:
+                    self.loading_mode = ""
+                    self.loading_label = ""
+
+        threading.Thread(target=_bg, daemon=True).start()
+        return True
 
     def update_params(
         self,
@@ -316,14 +375,16 @@ class EngineState:
 
         if self.mode.startswith("clone:"):
             self.clone_vc.update_config(gate_db=self.gate_db)
-        elif self.mode == "indian_female":
-            self.world_female.update_config(pitch_shift=self.pitch, formant_shift=self.formant, gate_db=self.gate_db)
-        elif self.mode in ("indian_female_ai", "genz_cutie") and self.rvc is not None:
-            self.rvc.update_config(pitch_shift=self.pitch, block_ms=self.block_ms, gate_db=self.gate_db)
-        elif self.mode == "genz_cutie":
-            self.world_female.update_config(pitch_shift=self.pitch, formant_shift=self.formant, gate_db=self.gate_db)
+        elif self.mode in RVC_MODES and self.rvc is not None:
+            self.rvc.update_config(
+                pitch_shift=self.pitch,
+                formant_shift=self.formant,
+                gate_db=self.gate_db,
+                block_ms=self.block_ms,
+            )
         else:
-            base = DSP_PRESETS[self.mode]
+            dsp_key = self.mode if self.mode in DSP_PRESETS else "broadcast"
+            base = DSP_PRESETS[dsp_key]
             custom = DSPPreset(**vars(base))
             custom.pitch_semitones = self.pitch
             custom.formant_semitones = self.formant
@@ -341,10 +402,9 @@ class EngineState:
         self._auto_started_for_mon = False
         self.denoise_enabled = True
         self.router.set_denoise_enabled(True)
-        self.world_female.update_config(pitch_shift=6.2, formant_shift=2.0, gate_db=-45.0)
         if self.rvc is not None:
             self.rvc.update_config(block_ms=200)
-        self.apply_mode(self.mode)
+        self.apply_mode(self.mode, blocking=True)
 
     # ---------------------------------------------- Call & Mic Auto-Switch --
     def activate_cable_mode(
@@ -362,8 +422,8 @@ class EngineState:
                 raise RuntimeError("No valid microphone or CABLE Input device found.")
 
             prebuf = (
-                360 if self.mode.startswith("clone:")
-                else (200 if (self.mode in ("indian_female_ai", "genz_cutie") and self.rvc is not None) else (100 if self.mode in ("indian_female", "genz_cutie") else 60))
+                260 if (self.mode.startswith("clone:") or (self.mode in RVC_MODES and self.rvc is not None))
+                else 45
             )
             self.router.start(
                 input_device=self.input_idx,
@@ -536,7 +596,7 @@ for _sig in (signal.SIGINT, signal.SIGTERM):
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     STATE.preload_rvc()
-    STATE.apply_mode(STATE.mode)
+    STATE.apply_mode(STATE.mode, blocking=False)
     STATE.overlay.start()
     STATE.call_monitor.start()
     yield
@@ -599,6 +659,8 @@ def get_state() -> dict:
         "rvc_status": STATE.rvc_status,
         "rvc_provider": STATE.rvc_provider,
         "rvc_error": STATE.rvc_error,
+        "loading_mode": STATE.loading_mode,
+        "loading_label": STATE.loading_label,
         "vbcable_installed": vc is not None,
         "default_output_name": get_windows_default_output_name(),
         "default_output_is_virtual": is_windows_default_output_virtual(),
@@ -637,21 +699,23 @@ def get_state() -> dict:
 
 @app.post("/api/mode")
 def set_mode(req: ModeReq) -> dict:
-    if req.mode in ("indian_female_ai", "genz_cutie") and STATE.rvc is None and STATE.rvc_status == "loading":
-        raise HTTPException(status_code=409, detail="AI voice model is still warming up on DirectML...")
     try:
-        STATE.apply_mode(req.mode)
-        if STATE.router.running and STATE.active_call_app:
+        loading = STATE.apply_mode(req.mode, blocking=False)
+        if not loading and STATE.router.running and STATE.active_call_app:
             STATE.overlay.show_active_pill(STATE.active_call_app, STATE.get_mode_label(STATE.mode))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc))
     return {
         "ok": True,
+        "loading": loading,
+        "loading_mode": STATE.loading_mode,
+        "loading_label": STATE.loading_label,
         "mode": STATE.mode,
         "mode_label": STATE.get_mode_label(STATE.mode),
         "pitch": STATE.pitch,
         "formant": STATE.formant,
         "gate_db": STATE.gate_db,
+        "block_ms": STATE.block_ms,
     }
 
 
@@ -678,8 +742,6 @@ def reset_defaults_endpoint() -> dict:
 
 @app.post("/api/start")
 def start_audio(req: StartReq) -> dict:
-    if STATE.mode in ("indian_female_ai", "genz_cutie") and STATE.rvc is None and STATE.rvc_status == "loading":
-        raise HTTPException(status_code=409, detail="AI voice model still warming up. Wait 2 seconds and try again.")
     if req.input_idx is not None:
         STATE.input_idx = req.input_idx
     if req.output_idx is not None:
@@ -821,11 +883,8 @@ def _serialize_voices() -> list[dict]:
 
 @app.get("/api/cloner/voices")
 def list_cloned_voices() -> dict:
-    dev_name = (
-        f"Intel Arc XPU ({torch_dev_name()})"
-        if STATE.clone_vc.device.type == "xpu"
-        else str(STATE.clone_vc.device).upper()
-    )
+    tts_dev = torch_dev_name()
+    dev_name = f"MeanVC2 (~50ms CPU) · IndicF5 ({tts_dev})"
     return {
         "voices": _serialize_voices(),
         "active_mode": STATE.mode,
@@ -898,7 +957,7 @@ async def add_cloned_voice(
     name: str = Form("Custom Hindi Voice"),
     permanent: bool = Form(False),
     ref_text: str = Form(""),
-    steps: int = Form(4),
+    steps: int = Form(2),
     analysis_id: str = Form(""),
     speaker_key: str = Form("full"),
 ) -> dict:
@@ -916,8 +975,14 @@ async def add_cloned_voice(
         else:
             raise ValueError("Upload an audio sample or select an analyzed voice (Voice A / Voice B).")
 
-        prof = STATE.clone_vc.add_voice(name=name, sample_path=sample_src, permanent=permanent, ref_text=ref_text)
-        STATE.apply_mode(f"clone:{prof.voice_id}")
+        prof = STATE.clone_vc.add_voice(
+            name=name,
+            sample_path=sample_src,
+            permanent=permanent,
+            ref_text=ref_text,
+            transcribe_fn=STATE.hinglish_tts.transcribe_hindi,
+        )
+        STATE.apply_mode(f"clone:{prof.voice_id}", blocking=True)
         return {"ok": True, "voice": prof.voice_id, "voices": _serialize_voices(), "mode": STATE.mode}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -931,7 +996,7 @@ class VoiceIdReq(BaseModel):
 
 
 class ClonerQualityReq(BaseModel):
-    steps: int = 4
+    steps: int = 2
 
 
 @app.post("/api/cloner/quality")
@@ -991,8 +1056,14 @@ def record_mic_sample(
         tmp_path = Path(tmp.name)
     try:
         sf.write(str(tmp_path), mono, sr, subtype="PCM_16")
-        prof = STATE.clone_vc.add_voice(name=name, sample_path=tmp_path, permanent=permanent, ref_text="")
-        STATE.apply_mode(f"clone:{prof.voice_id}")
+        prof = STATE.clone_vc.add_voice(
+            name=name,
+            sample_path=tmp_path,
+            permanent=permanent,
+            ref_text="",
+            transcribe_fn=STATE.hinglish_tts.transcribe_hindi,
+        )
+        STATE.apply_mode(f"clone:{prof.voice_id}", blocking=True)
         return {"ok": True, "voice": prof.voice_id, "voices": _serialize_voices(), "mode": STATE.mode}
     except Exception as exc:
         raise HTTPException(status_code=400, detail=str(exc))
@@ -1100,8 +1171,6 @@ def _suggest_rec_filename(mode: str, label: str) -> str:
 @app.post("/api/recording/start")
 def start_voice_recording(req: RecordStartReq) -> dict:
     target_mode = (req.mode or STATE.mode).strip()
-    if target_mode in ("indian_female_ai", "genz_cutie") and STATE.rvc is None and STATE.rvc_status == "loading":
-        raise HTTPException(status_code=409, detail="AI voice model is still warming up on DirectML...")
     try:
         if req.hear_myself is not None:
             STATE.update_params(monitor_enabled=bool(req.hear_myself))
@@ -1117,7 +1186,7 @@ def start_voice_recording(req: RecordStartReq) -> dict:
         else:
             STATE._auto_started_for_rec = False
             if target_mode != STATE.mode:
-                STATE.apply_mode(target_mode)
+                STATE.apply_mode(target_mode, blocking=True)
         STATE.last_rec_wav_path.unlink(missing_ok=True)
         STATE.last_rec_duration_sec = 0.0
         label = STATE.get_mode_label(STATE.mode)
@@ -1266,10 +1335,7 @@ async def ws_telemetry(ws: WebSocket) -> None:
             if STATE.mode.startswith("clone:"):
                 proc_ms = STATE.clone_vc.last_infer_ms
                 blk_ms = STATE.clone_vc.block_ms
-            elif STATE.mode == "indian_female" or (STATE.mode == "genz_cutie" and STATE.rvc is None):
-                proc_ms = STATE.world_female.last_infer_ms
-                blk_ms = STATE.world_female.cfg.block_ms
-            elif STATE.mode in ("indian_female_ai", "genz_cutie") and STATE.rvc is not None:
+            elif STATE.mode in RVC_MODES and STATE.rvc is not None and STATE.rvc.is_ready:
                 proc_ms = STATE.rvc.last_infer_ms
                 blk_ms = STATE.block_ms
             else:
@@ -1278,6 +1344,13 @@ async def ws_telemetry(ws: WebSocket) -> None:
             await ws.send_json(
                 {
                     "running": r.running,
+                    "mode": STATE.mode,
+                    "mode_label": STATE.get_mode_label(STATE.mode),
+                    "loading_mode": STATE.loading_mode,
+                    "loading_label": STATE.loading_label,
+                    "pitch": STATE.pitch,
+                    "formant": STATE.formant,
+                    "gate_db": STATE.gate_db,
                     "in_db": round(r.input_level_db, 1),
                     "out_db": round(r.output_level_db, 1),
                     "spectrum": r.spectrum if r.running else [0.0] * 24,
