@@ -52,6 +52,22 @@ def _peaking_sos(sr: float, f0: float, q: float, gain_db: float) -> np.ndarray:
     return np.array([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]], dtype=np.float64)
 
 
+def build_deepness_sos(sr: float, deepness: float) -> np.ndarray | None:
+    """Build lightweight SOS EQ cascade: negative = deeper/chest bass, positive = lighter/less deep."""
+    d = float(np.clip(deepness, -6.0, 6.0))
+    if abs(d) < 0.25:
+        return None
+    stages: list[np.ndarray] = []
+    if d > 0.0:
+        stages.append(signal.butter(2, min(175.0, 75.0 + d * 15.0), btype="highpass", fs=sr, output="sos"))
+        stages.append(_peaking_sos(sr, 195.0, 0.8, -d * 0.9))
+        stages.append(_peaking_sos(sr, 2200.0, 0.7, d * 0.95))
+    else:
+        stages.append(_peaking_sos(sr, 150.0, 0.8, -d * 1.1))
+        stages.append(_peaking_sos(sr, 2400.0, 0.7, d * 0.75))
+    return np.vstack(stages)
+
+
 class DSPEngine:
     """Zero-distortion <1 ms studio broadcast EQ + dynamic leveler + gentle limiter."""
 

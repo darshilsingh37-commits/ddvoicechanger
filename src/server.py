@@ -261,10 +261,12 @@ class EngineState:
         self.router.last_error = None
         if mode.startswith("clone:"):
             vid = mode.split(":", 1)[1]
+            if self.mode != mode:
+                self.clone_vc.update_config(formant_shift=0.0)
             self.clone_vc.select_voice(vid)
             self.mode = mode
             self.pitch = 0.0
-            self.formant = 0.0
+            self.formant = self.clone_vc.formant_shift
             self.gate_db = self.clone_vc.gate_db
             self.block_ms = self.clone_vc.block_ms
             self.router.set_gate_db(self.gate_db)
@@ -374,7 +376,7 @@ class EngineState:
             self.keep_in_background = bool(keep_in_background)
 
         if self.mode.startswith("clone:"):
-            self.clone_vc.update_config(gate_db=self.gate_db)
+            self.clone_vc.update_config(formant_shift=self.formant, gate_db=self.gate_db)
         elif self.mode in RVC_MODES and self.rvc is not None:
             self.rvc.update_config(
                 pitch_shift=self.pitch,
@@ -402,9 +404,23 @@ class EngineState:
         self._auto_started_for_mon = False
         self.denoise_enabled = True
         self.router.set_denoise_enabled(True)
+        if self.mode.startswith("clone:"):
+            self.clone_vc.update_config(formant_shift=0.0)
         if self.rvc is not None:
             self.rvc.update_config(block_ms=200)
         self.apply_mode(self.mode, blocking=True)
+
+    def reset_deepness(self) -> float:
+        """Reset only Voice Deepness (formant_shift) to the active voice's default."""
+        if self.mode.startswith("clone:"):
+            default_d = 0.0
+        elif self.mode in RVC_MODES:
+            default_d = RVC_V2_PRESETS[self.mode].formant_shift
+        else:
+            dsp_key = self.mode if self.mode in DSP_PRESETS else "broadcast"
+            default_d = DSP_PRESETS[dsp_key].formant_semitones
+        self.update_params(formant=default_d)
+        return self.formant
 
     # ---------------------------------------------- Call & Mic Auto-Switch --
     def activate_cable_mode(
@@ -738,6 +754,12 @@ def set_params(req: ParamsReq) -> dict:
 def reset_defaults_endpoint() -> dict:
     STATE.reset_defaults()
     return get_state()
+
+
+@app.post("/api/reset-deepness")
+def reset_deepness_endpoint() -> dict:
+    d = STATE.reset_deepness()
+    return {"ok": True, "mode": STATE.mode, "formant": d}
 
 
 @app.post("/api/start")

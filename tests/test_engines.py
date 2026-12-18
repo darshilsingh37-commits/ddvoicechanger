@@ -122,12 +122,14 @@ def test_rvc_xpu_presets() -> None:
 
         infers = []
         outs = []
+        prev_ms = 0.0
         for i in range(0, len(sig), 480):
             y = eng.process(sig[i : i + 480])
             assert len(y) == 480
             outs.append(y)
-            if eng.last_infer_ms > 0:
+            if eng.last_infer_ms > 0 and eng.last_infer_ms != prev_ms:
                 infers.append(eng.last_infer_ms)
+                prev_ms = eng.last_infer_ms
         out = np.concatenate(outs)
         assert np.all(np.isfinite(out)) and np.max(np.abs(out)) > 0.04
         # Drop steady state tail after initial block Latency
@@ -158,17 +160,26 @@ def test_meanvc2_and_diarizer() -> None:
     mvc.reset()
     outs = []
     infers = []
+    prev_ms = 0.0
     for i in range(0, len(sig), 480):
         y = mvc.process(sig[i : i + 480])
         assert len(y) == 480
         outs.append(y)
-        if mvc.last_infer_ms > 0:
+        if mvc.last_infer_ms > 0 and mvc.last_infer_ms != prev_ms:
             infers.append(mvc.last_infer_ms)
+            prev_ms = mvc.last_infer_ms
     out = np.concatenate(outs)
     assert np.all(np.isfinite(out)) and np.max(np.abs(out)) > 0.02
     avg_ms = sum(infers) / len(infers)
     assert avg_ms < mvc.block_ms, f"MeanVC2 slower than real-time: {avg_ms:.1f} ms >= {mvc.block_ms} ms"
-    print(f"[PASS] MeanVC2 Cloner ('{vid}'): avg={avg_ms:.1f} ms / {mvc.block_ms} ms, peak={np.max(np.abs(out)):.3f}")
+    mvc.update_config(formant_shift=4.0)
+    out_light = np.concatenate([mvc.process(sig[i : i + 480]) for i in range(0, len(sig), 480)])
+    assert np.all(np.isfinite(out_light)) and np.max(np.abs(out_light)) > 0.02
+    mvc.update_config(formant_shift=-4.0)
+    out_deep = np.concatenate([mvc.process(sig[i : i + 480]) for i in range(0, len(sig), 480)])
+    assert np.all(np.isfinite(out_deep)) and np.max(np.abs(out_deep)) > 0.02
+    mvc.update_config(formant_shift=0.0)
+    print(f"[PASS] MeanVC2 Cloner ('{vid}'): avg={avg_ms:.1f} ms / {mvc.block_ms} ms, peak={np.max(np.abs(out)):.3f}, deepness EQ ok")
 
     # Test 2-speaker diarizer on a mixed 2-pitch recording (simulated call)
     diar = SpeakerDiarizer(ROOT, clone_engine=mvc)
@@ -256,6 +267,12 @@ def test_fastapi_endpoints() -> None:
         while client.get("/api/state").json().get("loading_mode") and time.time() < wd:
             time.sleep(0.2)
         assert client.get("/api/state").json()["mode"] == f"clone:{vid}"
+
+        # Voice Deepness adjust + single-click reset check on cloned voice
+        client.post("/api/params", json={"formant": 4.5})
+        assert client.get("/api/state").json()["formant"] == 4.5
+        r_deep = client.post("/api/reset-deepness")
+        assert r_deep.status_code == 200 and r_deep.json()["formant"] == 0.0
 
         # Reset defaults check
         client.post("/api/mode", json={"mode": "deep_bass"})

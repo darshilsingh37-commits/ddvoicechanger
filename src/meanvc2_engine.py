@@ -36,6 +36,7 @@ from src.audio_io import (
     load_clean_audio,
     prepare_short_prompt,
 )
+from src.dsp_engine import build_deepness_sos
 
 # Make vendored MeanVC2 runtime cleanly importable under mvc2 without shadowing app src/
 _MVC2_ROOT = str((Path(__file__).resolve().parent.parent / "vendor" / "meanvc2").resolve())
@@ -162,6 +163,9 @@ class MeanVC2CloneEngine:
         self.block_ms = 160
         self.gate_db = -54.0
         self.pitch_shift = 0.0
+        self.formant_shift = 0.0
+        self._eq_sos: np.ndarray | None = None
+        self._eq_zi: np.ndarray | None = None
         self.last_infer_ms = 0.0
         self.last_block_ms = 160.0
         self.status = "unloaded"
@@ -199,6 +203,8 @@ class MeanVC2CloneEngine:
             self._out_48k_fifo = np.zeros(0, dtype=np.float32)
             self._silence_hangover = 0
             self._silent_out_gain = 1.0
+            if self._eq_zi is not None:
+                self._eq_zi.fill(0.0)
             self._init_stream_cache()
 
     def ensure_loaded(self) -> None:
@@ -655,12 +661,17 @@ class MeanVC2CloneEngine:
     def cleanup_temp_voices(self) -> None:
         self.cleanup_temporary()
 
+    def _rebuild_eq(self) -> None:
+        self._eq_sos = build_deepness_sos(48000.0, self.formant_shift)
+        self._eq_zi = np.zeros((self._eq_sos.shape[0], 2), dtype=np.float64) if self._eq_sos is not None else None
+
     def update_config(
         self,
         steps: int | None = None,
         diffusion_steps: int | None = None,
         gate_db: float | None = None,
         pitch_shift: float | None = None,
+        formant_shift: float | None = None,
     ) -> None:
         s = diffusion_steps if diffusion_steps is not None else steps
         if s is not None:
@@ -669,9 +680,18 @@ class MeanVC2CloneEngine:
             self.gate_db = float(np.clip(gate_db, -65.0, -25.0))
         if pitch_shift is not None:
             self.pitch_shift = float(np.clip(pitch_shift, -12.0, 12.0))
+        if formant_shift is not None:
+            self.formant_shift = float(np.clip(formant_shift, -6.0, 6.0))
+            self._rebuild_eq()
 
-    def update_params(self, steps: int | None = None, gate_db: float | None = None, pitch_shift: float | None = None) -> None:
-        self.update_config(steps=steps, gate_db=gate_db, pitch_shift=pitch_shift)
+    def update_params(
+        self,
+        steps: int | None = None,
+        gate_db: float | None = None,
+        pitch_shift: float | None = None,
+        formant_shift: float | None = None,
+    ) -> None:
+        self.update_config(steps=steps, gate_db=gate_db, pitch_shift=pitch_shift, formant_shift=formant_shift)
 
     # --- Internal streaming MeanVC2 16 kHz processing ---
     def _encode_chunk_16k(self, samples: np.ndarray) -> torch.Tensor | None:
@@ -818,6 +838,9 @@ class MeanVC2CloneEngine:
                     continue
 
                 out48 = signal.resample_poly(out16.astype(np.float64), 3, 1).astype(np.float32)
+                if self._eq_sos is not None and self._eq_zi is not None:
+                    y64, self._eq_zi = signal.sosfilt(self._eq_sos, out48.astype(np.float64), zi=self._eq_zi)
+                    out48 = y64.astype(np.float32)
                 # Keep dead silence truly clean between sentences without clipping speech tails
                 if db >= self.gate_db:
                     self._silence_hangover = 3

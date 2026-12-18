@@ -31,6 +31,7 @@ import torch.nn.functional as F
 from transformers import HubertConfig, HubertModel
 
 from src.audio_io import configure_laptop_threads, pick_torch_device
+from src.dsp_engine import build_deepness_sos
 
 _RVC_V2_ROOT = str((Path(__file__).resolve().parent.parent / "vendor" / "rvc_v2").resolve())
 if _RVC_V2_ROOT not in sys.path:
@@ -184,15 +185,8 @@ class RVCXpuEngine:
         return self._hubert is not None and self._fcpe is not None and self.active_preset_id in self._synthesizers
 
     def _rebuild_eq(self) -> None:
-        if abs(self.formant_shift) < 0.25:
-            self._eq_sos = None
-            self._eq_zi = None
-            return
-        # Positive formant -> gentle crisp airy tilt (+1.2 dB/st above 1.3 kHz), negative -> dark warm cut
-        gain = float(np.clip(self.formant_shift * 1.1, -6.5, 6.5))
-        sos = _high_shelf_sos(48000.0, 1350.0, gain)
-        self._eq_sos = sos
-        self._eq_zi = np.zeros((sos.shape[0], 2), dtype=np.float64)
+        self._eq_sos = build_deepness_sos(48000.0, self.formant_shift)
+        self._eq_zi = np.zeros((self._eq_sos.shape[0], 2), dtype=np.float64) if self._eq_sos is not None else None
 
     def _ensure_base_loaded(self) -> None:
         if self._hubert is None:

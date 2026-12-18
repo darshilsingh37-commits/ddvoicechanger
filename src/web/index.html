@@ -458,9 +458,12 @@
             <span id="pitchVal" class="slider-val">-3.4 st</span>
           </div>
           <div class="slider-row">
-            <span>Formant / Tilt</span>
-            <input id="formantSlider" type="range" min="-6" max="6" step="0.5" value="-2.5" />
-            <span id="formantVal" class="slider-val">-2.5 st</span>
+            <span>Voice Deepness</span>
+            <input id="formantSlider" type="range" min="-6" max="6" step="0.5" value="-1.5" title="Left (-) = Deeper / More Bass, Right (+) = Lighter / Less Deep" />
+            <div style="display:flex;align-items:center;justify-content:flex-end;gap:6px;">
+              <span id="formantVal" class="slider-val">-1.5 st</span>
+              <button id="resetDeepnessBtn" type="button" class="btn-xs" style="padding:3px 7px;" title="Reset Voice Deepness to this voice's default">↺</button>
+            </div>
           </div>
           <div class="slider-row">
             <span>Noise Gate</span>
@@ -750,9 +753,9 @@
       $("#pitchSlider").value = pitch;
       $("#pitchVal").textContent = `${pitch >= 0 ? "+" : ""}${Number(pitch).toFixed(1)} st`;
       $("#formantSlider").value = formant;
-      $("#formantSlider").disabled = mode.startsWith("clone:");
+      $("#formantSlider").disabled = false;
       $("#pitchSlider").disabled = mode.startsWith("clone:");
-      $("#formantVal").textContent = `${formant >= 0 ? "+" : ""}${Number(formant).toFixed(1)} st`;
+      $("#formantVal").textContent = formatDeepness(formant);
       $("#gateSlider").value = gateDb;
       $("#gateVal").textContent = `${Math.round(gateDb)} dB`;
       $$(".chunk-pill").forEach((p) => p.classList.toggle("active", Number(p.dataset.ms) === Number(blockMs)));
@@ -887,6 +890,12 @@
       paramTimer = setTimeout(() => api("/api/params", "POST", payload).catch(() => {}), 25);
     }
 
+    function formatDeepness(v) {
+      const n = Number(v || 0);
+      if (Math.abs(n) < 0.05) return "Default";
+      return n > 0 ? `+${n.toFixed(1)} Light` : `${n.toFixed(1)} Deep`;
+    }
+
     $("#pitchSlider").addEventListener("input", (e) => {
       const v = parseFloat(e.target.value);
       $("#pitchVal").textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} st`;
@@ -894,8 +903,19 @@
     });
     $("#formantSlider").addEventListener("input", (e) => {
       const v = parseFloat(e.target.value);
-      $("#formantVal").textContent = `${v >= 0 ? "+" : ""}${v.toFixed(1)} st`;
+      $("#formantVal").textContent = formatDeepness(v);
       pushParams({ formant: v });
+    });
+    $("#resetDeepnessBtn").addEventListener("click", async () => {
+      try {
+        const res = await api("/api/reset-deepness", "POST");
+        const d = Number(res.formant || 0);
+        $("#formantSlider").value = d;
+        $("#formantVal").textContent = formatDeepness(d);
+        if (state) state.formant = d;
+      } catch (err) {
+        alert(err.message);
+      }
     });
     $("#gateSlider").addEventListener("input", (e) => {
       const v = parseFloat(e.target.value);
