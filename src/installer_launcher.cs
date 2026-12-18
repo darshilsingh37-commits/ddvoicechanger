@@ -454,8 +454,7 @@ public static class InstallerLauncher
                     Log("[3/6] Installing core DirectML & DF3 denoiser packages...", 48);
                     if (RunCmd(uvExe, "pip install --python .venv\\Scripts\\python.exe -r requirements.txt", targetDir, line => Log("  " + line)) != 0)
                         throw new Exception("Failed installing core requirements.");
-                    RunCmd(uvExe, "pip uninstall --python .venv\\Scripts\\python.exe onnxruntime", targetDir, line => { });
-                    RunCmd(uvExe, "pip install --python .venv\\Scripts\\python.exe --force-reinstall onnxruntime-directml --no-deps", targetDir, line => Log("  " + line));
+                    RunCmd(uvExe, "pip install --python .venv\\Scripts\\python.exe --no-deps deepfilter-stream", targetDir, line => Log("  " + line));
 
                     if (doCloner)
                     {

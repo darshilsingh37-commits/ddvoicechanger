@@ -20,8 +20,7 @@ if (!(Test-Path ".venv\Scripts\python.exe")) {
     uv venv --python 3.12 .venv
 }
 uv pip install --python .venv\Scripts\python.exe -r requirements.txt
-uv pip uninstall --python .venv\Scripts\python.exe onnxruntime 2>$null
-uv pip install --python .venv\Scripts\python.exe --force-reinstall onnxruntime-directml --no-deps
+uv pip install --python .venv\Scripts\python.exe --no-deps deepfilter-stream
 
 # 3. Compile native CoreAudio mic/speaker switcher
 New-Item -ItemType Directory -Force -Path "models", "drivers\vbcable", "src\bin" | Out-Null
