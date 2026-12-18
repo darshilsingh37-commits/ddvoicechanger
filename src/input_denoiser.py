@@ -49,7 +49,7 @@ class RealtimeInputDenoiser:
         try:
             from deepfilter_stream import DeepFilterModel
             if self._df_model is None:
-                self._df_model = DeepFilterModel()
+                self._df_model = DeepFilterModel(intra_op_num_threads=1, inter_op_num_threads=1)
             self._df_stream = self._df_model.new_stream(atten_lim_db=40.0)
         except Exception:
             self._df_failed = True
@@ -91,8 +91,8 @@ class RealtimeInputDenoiser:
         # Gentle hangover-protected noise floor fade (NEVER abruptly chops quiet syllables!)
         rms = float(np.sqrt(np.mean(clean * clean) + 1e-12))
         db = 20.0 * float(np.log10(rms + 1e-9))
-        # Use conservative threshold (-6 dB below user noise-gate setting when DF3 is active)
-        eff_thresh = min(-44.0, self.gate_db - 4.0) if self._df_stream is not None else self.gate_db
+        # Use conservative threshold so DF3 denoised soft speech never gets gated/clipped
+        eff_thresh = min(-54.0, self.gate_db - 4.0) if self._df_stream is not None else self.gate_db
 
         if db >= eff_thresh:
             self._hold_frames = self._max_hold_frames

@@ -105,7 +105,8 @@ def _sola_overlap_add(
                 best_score = score
                 best_offset = off
     seg = new_buf[best_offset:]
-    down = np.linspace(1.0, 0.0, xfade, dtype=np.float32)
+    t = np.linspace(0.0, math.pi, xfade, dtype=np.float32)
+    down = (0.5 * (1.0 + np.cos(t))).astype(np.float32)
     blended = prev_tail[:xfade] * down + seg[:xfade] * (1.0 - down)
     out = np.concatenate([blended, seg[xfade:block_n]])
     next_tail = seg[block_n : block_n + xfade].copy()
@@ -266,8 +267,8 @@ class RVCXpuEngine:
         dummy = (0.08 * np.sin(2.0 * np.pi * 140.0 * t)).astype(np.float32)
         block_out_n = int(tgt_sr * self.block_ms / 1000)
         look_out_n = int(tgt_sr * self._look_16k / 16000)
-        xfade = int(tgt_sr * 0.015)
-        search_n = int(tgt_sr * 0.008)
+        xfade = int(tgt_sr * 0.024)
+        search_n = int(tgt_sr * 0.014)
         frames_needed = (block_out_n + look_out_n + xfade + search_n) // (tgt_sr // 100) + 2
         with torch.inference_mode():
             for _ in range(3):
@@ -362,8 +363,8 @@ class RVCXpuEngine:
 
             block_out_n = int(tgt_sr * self.block_ms / 1000)
             look_out_n = int(tgt_sr * self._look_16k / 16000)
-            xfade = int(tgt_sr * 0.015)
-            search_n = int(tgt_sr * 0.008)
+            xfade = int(tgt_sr * 0.024)
+            search_n = int(tgt_sr * 0.014)
             extra_tail = xfade + search_n
             frames_needed = (block_out_n + look_out_n + extra_tail) // (tgt_sr // 100) + 2
             skip_head = max(0, p_len - frames_needed)
@@ -395,7 +396,11 @@ class RVCXpuEngine:
 
         if tgt_sr != 48000:
             g = math.gcd(48000, tgt_sr)
-            out48 = signal.resample_poly(out_native.astype(np.float64), 48000 // g, tgt_sr // g).astype(np.float32)
+            up, down = 48000 // g, tgt_sr // g
+            pad_in = down * 12  # exact integer multiple of down -> clean boundary pad
+            pad_out = up * 12
+            padded = np.pad(out_native.astype(np.float64), (pad_in, pad_in), mode="edge")
+            out48 = signal.resample_poly(padded, up, down)[pad_out:-pad_out].astype(np.float32)
         else:
             out48 = out_native.astype(np.float32, copy=False)
 
@@ -403,7 +408,7 @@ class RVCXpuEngine:
             y64, self._eq_zi = signal.sosfilt(self._eq_sos, out48.astype(np.float64), zi=self._eq_zi)
             out48 = y64.astype(np.float32)
 
-        return np.tanh(out48 * 0.96).astype(np.float32)
+        return np.tanh(out48 * 0.85).astype(np.float32)
 
     def process(self, audio_48k: np.ndarray) -> np.ndarray:
         n = len(audio_48k)

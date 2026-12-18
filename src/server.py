@@ -422,14 +422,14 @@ class EngineState:
                 raise RuntimeError("No valid microphone or CABLE Input device found.")
 
             prebuf = (
-                260 if (self.mode.startswith("clone:") or (self.mode in RVC_MODES and self.rvc is not None))
-                else 45
+                440 if (self.mode.startswith("clone:") or (self.mode in RVC_MODES and self.rvc is not None))
+                else 80
             )
             self.router.start(
                 input_device=self.input_idx,
                 output_device=self.output_idx,
                 monitor_device=self.monitor_idx,
-                block_size=480,
+                block_size=960,
                 monitor_enabled=self.monitor_enabled,
                 input_name=self.input_name,
                 output_name=self.output_name,

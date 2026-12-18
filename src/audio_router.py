@@ -8,6 +8,7 @@ live level/spectrum telemetry for the UI.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ctypes
 from pathlib import Path
 import queue
 import subprocess
@@ -312,20 +313,20 @@ class AudioRouter:
         input_device: int | None = None,
         output_device: int | None = None,
         monitor_device: int | None = None,
-        block_size: int = 480,
+        block_size: int = 960,
         monitor_enabled: bool = False,
         input_name: str | None = None,
         output_name: str | None = None,
         monitor_name: str | None = None,
-        prebuffer_ms: int = 80,
+        prebuffer_ms: int = 120,
     ) -> None:
-        """Start low-latency audio routing with dynamic device resolution & fallbacks."""
+        """Start glitch-free audio routing with dynamic device resolution & fallbacks."""
         self.stop()
         self.last_error = None
         self.underruns = 0
         self.monitor_enabled = monitor_enabled
         self.block_ms = (block_size / SAMPLE_RATE) * 1000.0
-        self._max_buf_samples = max(int(SAMPLE_RATE * 0.42), int(round((prebuffer_ms + 240) * SAMPLE_RATE / 1000.0)))
+        self._max_buf_samples = max(int(SAMPLE_RATE * 1.10), int(round((prebuffer_ms + 500) * SAMPLE_RATE / 1000.0)))
         self._inject_buf = np.zeros(0, dtype=np.float32)
         self._out_buf = np.zeros(0, dtype=np.float32)
         self._mon_buf = np.zeros(0, dtype=np.float32)
@@ -438,8 +439,12 @@ class AudioRouter:
                 need_48 = max(64, int(round(frames * SAMPLE_RATE / self._mon_sr)))
                 raw_chunk = _drain("_mon_buf", "_mon_primed", "_last_mon_sample", need_48)
                 g = int(np.gcd(self._mon_sr, SAMPLE_RATE))
-                res = signal.resample_poly(raw_chunk, self._mon_sr // g, SAMPLE_RATE // g).astype(np.float32)
-                chunk = res[:frames] if len(res) >= frames else np.pad(res, (0, frames - len(res)))
+                up, down = self._mon_sr // g, SAMPLE_RATE // g
+                pad_in = down * 4
+                pad_out = up * 4
+                padded = np.pad(raw_chunk, (pad_in, pad_in), mode="edge")
+                res = signal.resample_poly(padded, up, down)[pad_out:-pad_out].astype(np.float32)
+                chunk = res[:frames] if len(res) >= frames else np.pad(res, (0, frames - len(res)), mode="edge")
             outdata[:] = chunk[:, None] if outdata.shape[1] == 1 else np.repeat(chunk[:, None], outdata.shape[1], axis=1)
 
         def _open_and_start(in_dev: int, out_dev: int, mon_dev: int | None, lat: str) -> None:
@@ -506,19 +511,19 @@ class AudioRouter:
             self._in_stream.start()
 
         attempts = [
-            (input_device, output_device, monitor_device, "low"),
             (input_device, output_device, monitor_device, "high"),
+            (input_device, output_device, monitor_device, "low"),
             (
                 resolve_device_by_name(in_resolved_name, True, "DirectSound") or input_device,
                 resolve_device_by_name(out_resolved_name, False, "DirectSound") or output_device,
                 resolve_device_by_name(mon_resolved_name, False, "DirectSound") if mon_resolved_name else None,
-                "low",
+                "high",
             ),
             (
                 resolve_device_by_name(in_resolved_name, True, "MME") or input_device,
                 resolve_device_by_name(out_resolved_name, False, "MME") or output_device,
                 resolve_device_by_name(mon_resolved_name, False, "MME") if mon_resolved_name else None,
-                "low",
+                "high",
             ),
         ]
 
@@ -550,6 +555,12 @@ class AudioRouter:
         self._worker_thread.start()
 
     def _process_loop(self) -> None:
+        try:
+            # Raise worker thread priority on Windows so audio never starves behind UI/OS tasks
+            k32 = ctypes.windll.kernel32
+            k32.SetThreadPriority(k32.GetCurrentThread(), 2)  # THREAD_PRIORITY_HIGHEST
+        except Exception:
+            pass
         max_buf = self._max_buf_samples
         while self.running:
             try:
@@ -559,7 +570,11 @@ class AudioRouter:
 
             if self._in_sr != SAMPLE_RATE and self._in_sr > 0:
                 g = int(np.gcd(SAMPLE_RATE, self._in_sr))
-                chunk = signal.resample_poly(chunk, SAMPLE_RATE // g, self._in_sr // g).astype(np.float32)
+                up, down = SAMPLE_RATE // g, self._in_sr // g
+                pad_in = down * 4
+                pad_out = up * 4
+                padded = np.pad(chunk, (pad_in, pad_in), mode="edge")
+                chunk = signal.resample_poly(padded, up, down)[pad_out:-pad_out].astype(np.float32)
 
             chunk = self._denoiser.process(chunk)
             in_rms = float(np.sqrt(np.mean(chunk * chunk) + 1e-12))
@@ -612,11 +627,23 @@ class AudioRouter:
             with self._buf_lock:
                 self._out_buf = np.concatenate([self._out_buf, out])
                 if len(self._out_buf) > max_buf:
-                    self._out_buf = self._out_buf[-max_buf:]
+                    drop_n = len(self._out_buf) - max_buf
+                    tail = self._out_buf[drop_n:].copy()
+                    xf = min(128, len(tail) // 2, drop_n)
+                    if xf > 8:
+                        w = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+                        tail[:xf] = self._out_buf[drop_n - xf : drop_n] * (1.0 - w) + tail[:xf] * w
+                    self._out_buf = tail
                 if self.monitor_enabled:
                     self._mon_buf = np.concatenate([self._mon_buf, out])
                     if len(self._mon_buf) > max_buf:
-                        self._mon_buf = self._mon_buf[-max_buf:]
+                        drop_n = len(self._mon_buf) - max_buf
+                        tail = self._mon_buf[drop_n:].copy()
+                        xf = min(128, len(tail) // 2, drop_n)
+                        if xf > 8:
+                            w = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+                            tail[:xf] = self._mon_buf[drop_n - xf : drop_n] * (1.0 - w) + tail[:xf] * w
+                        self._mon_buf = tail
 
     def stop(self) -> None:
         self.running = False
