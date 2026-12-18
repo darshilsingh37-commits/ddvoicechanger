@@ -172,14 +172,25 @@ def test_meanvc2_and_diarizer() -> None:
     assert np.all(np.isfinite(out)) and np.max(np.abs(out)) > 0.02
     avg_ms = sum(infers) / len(infers)
     assert avg_ms < mvc.block_ms, f"MeanVC2 slower than real-time: {avg_ms:.1f} ms >= {mvc.block_ms} ms"
-    mvc.update_config(formant_shift=4.0)
+    mvc.update_config(pitch_shift=5.0)
+    mvc.reset()
+    out_hi = np.concatenate([mvc.process(sig[i : i + 480]) for i in range(0, len(sig), 480)])
+    assert np.all(np.isfinite(out_hi)) and np.max(np.abs(out_hi)) > 0.02
+    mvc.update_config(pitch_shift=-5.0)
+    mvc.reset()
+    out_lo = np.concatenate([mvc.process(sig[i : i + 480]) for i in range(0, len(sig), 480)])
+    assert np.all(np.isfinite(out_lo)) and np.max(np.abs(out_lo)) > 0.02
+    f0_hi = _median_f0(out_hi[int(sr * 0.4) :], sr)
+    f0_lo = _median_f0(out_lo[int(sr * 0.4) :], sr)
+    assert f0_hi > f0_lo + 25.0, f"Expected MeanVC2 pitch shift separation, got hi={f0_hi:.1f}, lo={f0_lo:.1f}"
+    mvc.update_config(pitch_shift=0.0, formant_shift=4.0)
     out_light = np.concatenate([mvc.process(sig[i : i + 480]) for i in range(0, len(sig), 480)])
     assert np.all(np.isfinite(out_light)) and np.max(np.abs(out_light)) > 0.02
     mvc.update_config(formant_shift=-4.0)
     out_deep = np.concatenate([mvc.process(sig[i : i + 480]) for i in range(0, len(sig), 480)])
     assert np.all(np.isfinite(out_deep)) and np.max(np.abs(out_deep)) > 0.02
-    mvc.update_config(formant_shift=0.0)
-    print(f"[PASS] MeanVC2 Cloner ('{vid}'): avg={avg_ms:.1f} ms / {mvc.block_ms} ms, peak={np.max(np.abs(out)):.3f}, deepness EQ ok")
+    mvc.update_config(pitch_shift=0.0, formant_shift=0.0)
+    print(f"[PASS] MeanVC2 Cloner ('{vid}'): avg={avg_ms:.1f} ms / {mvc.block_ms} ms, f0_lo={f0_lo:.1f} Hz, f0_hi={f0_hi:.1f} Hz")
 
     # Test 2-speaker diarizer on a mixed 2-pitch recording (simulated call)
     diar = SpeakerDiarizer(ROOT, clone_engine=mvc)
@@ -268,11 +279,17 @@ def test_fastapi_endpoints() -> None:
             time.sleep(0.2)
         assert client.get("/api/state").json()["mode"] == f"clone:{vid}"
 
-        # Voice Deepness adjust + single-click reset check on cloned voice
-        client.post("/api/params", json={"formant": 4.5})
-        assert client.get("/api/state").json()["formant"] == 4.5
+        # Voice Pitch Shift + Deepness adjust + reset checks on cloned voice
+        client.post("/api/params", json={"pitch": 4.0, "formant": 4.5})
+        st_cl = client.get("/api/state").json()
+        assert st_cl["pitch"] == 4.0 and st_cl["formant"] == 4.5
+        r_pit = client.post("/api/reset-pitch")
+        assert r_pit.status_code == 200 and r_pit.json()["pitch"] == 0.0
         r_deep = client.post("/api/reset-deepness")
         assert r_deep.status_code == 200 and r_deep.json()["formant"] == 0.0
+        client.post("/api/params", json={"pitch": 3.5, "formant": -2.5})
+        r_cl_rst = client.post("/api/reset-defaults")
+        assert r_cl_rst.status_code == 200 and r_cl_rst.json()["pitch"] == 0.0 and r_cl_rst.json()["formant"] == 0.0
 
         # Reset defaults check
         client.post("/api/mode", json={"mode": "deep_bass"})

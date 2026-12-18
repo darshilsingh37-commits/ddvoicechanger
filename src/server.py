@@ -262,10 +262,10 @@ class EngineState:
         if mode.startswith("clone:"):
             vid = mode.split(":", 1)[1]
             if self.mode != mode:
-                self.clone_vc.update_config(formant_shift=0.0)
+                self.clone_vc.update_config(pitch_shift=0.0, formant_shift=0.0)
             self.clone_vc.select_voice(vid)
             self.mode = mode
-            self.pitch = 0.0
+            self.pitch = self.clone_vc.pitch_shift
             self.formant = self.clone_vc.formant_shift
             self.gate_db = self.clone_vc.gate_db
             self.block_ms = self.clone_vc.block_ms
@@ -376,7 +376,7 @@ class EngineState:
             self.keep_in_background = bool(keep_in_background)
 
         if self.mode.startswith("clone:"):
-            self.clone_vc.update_config(formant_shift=self.formant, gate_db=self.gate_db)
+            self.clone_vc.update_config(pitch_shift=self.pitch, formant_shift=self.formant, gate_db=self.gate_db)
         elif self.mode in RVC_MODES and self.rvc is not None:
             self.rvc.update_config(
                 pitch_shift=self.pitch,
@@ -405,10 +405,22 @@ class EngineState:
         self.denoise_enabled = True
         self.router.set_denoise_enabled(True)
         if self.mode.startswith("clone:"):
-            self.clone_vc.update_config(formant_shift=0.0)
+            self.clone_vc.update_config(pitch_shift=0.0, formant_shift=0.0)
         if self.rvc is not None:
             self.rvc.update_config(block_ms=200)
         self.apply_mode(self.mode, blocking=True)
+
+    def reset_pitch(self) -> float:
+        """Reset only Pitch Shift to the active voice's default."""
+        if self.mode.startswith("clone:"):
+            default_p = 0.0
+        elif self.mode in RVC_MODES:
+            default_p = RVC_V2_PRESETS[self.mode].pitch_shift
+        else:
+            dsp_key = self.mode if self.mode in DSP_PRESETS else "broadcast"
+            default_p = DSP_PRESETS[dsp_key].pitch_semitones
+        self.update_params(pitch=default_p)
+        return self.pitch
 
     def reset_deepness(self) -> float:
         """Reset only Voice Deepness (formant_shift) to the active voice's default."""
@@ -760,6 +772,12 @@ def reset_defaults_endpoint() -> dict:
 def reset_deepness_endpoint() -> dict:
     d = STATE.reset_deepness()
     return {"ok": True, "mode": STATE.mode, "formant": d}
+
+
+@app.post("/api/reset-pitch")
+def reset_pitch_endpoint() -> dict:
+    p = STATE.reset_pitch()
+    return {"ok": True, "mode": STATE.mode, "pitch": p}
 
 
 @app.post("/api/start")

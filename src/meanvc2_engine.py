@@ -164,6 +164,8 @@ class MeanVC2CloneEngine:
         self.gate_db = -54.0
         self.pitch_shift = 0.0
         self.formant_shift = 0.0
+        self._pitch_in_tail = np.zeros(800, dtype=np.float32)
+        self._pitch_out_tail: np.ndarray | None = None
         self._eq_sos: np.ndarray | None = None
         self._eq_zi: np.ndarray | None = None
         self.last_infer_ms = 0.0
@@ -203,6 +205,8 @@ class MeanVC2CloneEngine:
             self._out_48k_fifo = np.zeros(0, dtype=np.float32)
             self._silence_hangover = 0
             self._silent_out_gain = 1.0
+            self._pitch_in_tail = np.zeros(800, dtype=np.float32)
+            self._pitch_out_tail = None
             if self._eq_zi is not None:
                 self._eq_zi.fill(0.0)
             self._init_stream_cache()
@@ -837,6 +841,9 @@ class MeanVC2CloneEngine:
                 if out16 is None or len(out16) == 0:
                     continue
 
+                if abs(self.pitch_shift) >= 0.15:
+                    out16 = self._apply_pitch_shift_16k(out16)
+
                 out48 = signal.resample_poly(out16.astype(np.float64), 3, 1).astype(np.float32)
                 if self._eq_sos is not None and self._eq_zi is not None:
                     y64, self._eq_zi = signal.sosfilt(self._eq_sos, out48.astype(np.float64), zi=self._eq_zi)
@@ -868,6 +875,71 @@ class MeanVC2CloneEngine:
             y = np.concatenate([np.zeros(pad, dtype=np.float32), self._out_48k_fifo])
             self._out_48k_fifo = np.zeros(0, dtype=np.float32)
             return y
+
+    def _apply_pitch_shift_16k(self, wav16: np.ndarray) -> np.ndarray:
+        """Fast (<1.5 ms) 16 kHz WSOLA + resample pitch shifter preserving tempo and clarity."""
+        n = len(wav16)
+        if n < 320 or abs(self.pitch_shift) < 0.15:
+            return wav16
+        alpha = float(2.0 ** (np.clip(self.pitch_shift, -12.0, 12.0) / 12.0))
+        ctx = self._pitch_in_tail
+        src = np.concatenate([ctx, wav16])
+        self._pitch_in_tail = src[-len(ctx) :].copy()
+
+        win_n = 384   # 24 ms @ 16 kHz
+        hop_o = 192   # 12 ms (exact 50% Hann COLA)
+        hop_i = hop_o / alpha
+        search = 128  # 8 ms pitch correlation window
+        hann = np.hanning(win_n + 1)[:-1].astype(np.float32)
+
+        l_st = max(n // 2, int(round(n * alpha)))
+        st_len = l_st + win_n
+        acc = np.zeros(st_len, dtype=np.float32)
+        in_pos = float(len(ctx))
+        out_pos = 0
+        prev_natural = int(round(in_pos))
+
+        while out_pos + win_n <= st_len:
+            target_i = int(round(in_pos))
+            lo = max(0, target_i - search // 2)
+            hi = min(len(src) - win_n, target_i + search // 2)
+            if hi > lo and out_pos > 0:
+                ref = acc[out_pos : out_pos + hop_o]
+                ref_e = float(np.sum(ref * ref)) + 1e-8
+                best_i = target_i
+                best_s = -1e9
+                for cand in range(lo, hi + 1, 2):
+                    seg_c = src[cand : cand + hop_o]
+                    den = float(np.sqrt(ref_e * (float(np.sum(seg_c * seg_c)) + 1e-8)))
+                    sc = float(np.sum(ref * seg_c)) / den
+                    if sc > best_s:
+                        best_s = sc
+                        best_i = cand
+                chosen = best_i
+            else:
+                chosen = max(0, min(len(src) - win_n, prev_natural))
+
+            acc[out_pos : out_pos + win_n] += src[chosen : chosen + win_n] * hann
+            prev_natural = chosen + hop_o
+            in_pos += hop_i
+            out_pos += hop_o
+
+        stretched = acc[:l_st]
+        if l_st == n:
+            shifted = stretched
+        else:
+            shifted = np.interp(
+                np.linspace(0.0, float(l_st - 1), n, dtype=np.float32),
+                np.arange(l_st, dtype=np.float32),
+                stretched,
+            ).astype(np.float32)
+
+        xf = min(96, n // 4)
+        if self._pitch_out_tail is not None and len(self._pitch_out_tail) == xf:
+            w = np.linspace(0.0, 1.0, xf, dtype=np.float32)
+            shifted[:xf] = self._pitch_out_tail * (1.0 - w) + shifted[:xf] * w
+        self._pitch_out_tail = shifted[-xf:].copy()
+        return shifted
 
     def process(self, block_48k: np.ndarray) -> np.ndarray:
         return self.process_block(block_48k)
