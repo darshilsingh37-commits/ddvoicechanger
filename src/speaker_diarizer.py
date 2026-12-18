@@ -343,8 +343,20 @@ class SpeakerDiarizer:
             # Assign Voice A to whichever speaker speaks earliest chronologically
             if valid_segs[idx_1[0]][0] < valid_segs[idx_0[0]][0]:
                 idx_0, idx_1 = idx_1, idx_0
-            spans_a = [valid_segs[i] for i in idx_0]
-            spans_b = [valid_segs[i] for i in idx_1]
+            c_a = emb_arr[idx_0].mean(axis=0)
+            c_a /= float(np.linalg.norm(c_a)) + 1e-12
+            c_b = emb_arr[idx_1].mean(axis=0)
+            c_b /= float(np.linalg.norm(c_b)) + 1e-12
+            # Discard cross-talk/ambiguous segments where own vs other speaker margin < 0.08
+            pure_a = [i for i in idx_0 if float(emb_arr[i] @ c_a - emb_arr[i] @ c_b) >= 0.08] or idx_0
+            pure_b = [i for i in idx_1 if float(emb_arr[i] @ c_b - emb_arr[i] @ c_a) >= 0.08] or idx_1
+            pure_a.sort(key=lambda i: float(emb_arr[i] @ c_a - emb_arr[i] @ c_b), reverse=True)
+            pure_b.sort(key=lambda i: float(emb_arr[i] @ c_b - emb_arr[i] @ c_a), reverse=True)
+            # Keep top pure segments in natural chronological order
+            top_a = sorted(pure_a[: max(2, len(pure_a) // 2 + 1)])
+            top_b = sorted(pure_b[: max(2, len(pure_b) // 2 + 1)])
+            spans_a = [valid_segs[i] for i in top_a]
+            spans_b = [valid_segs[i] for i in top_b]
             wav_a = self._stitch_chunks(mono16, spans_a, 16000, max_sec=8.5)
             wav_b = self._stitch_chunks(mono16, spans_b, 16000, max_sec=8.5)
             if len(wav_a) >= 6400 and len(wav_b) >= 6400:

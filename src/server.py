@@ -997,7 +997,7 @@ async def add_cloned_voice(
     name: str = Form("Custom Hindi Voice"),
     permanent: bool = Form(False),
     ref_text: str = Form(""),
-    steps: int = Form(2),
+    steps: int = Form(3),
     analysis_id: str = Form(""),
     speaker_key: str = Form("full"),
 ) -> dict:
@@ -1036,7 +1036,7 @@ class VoiceIdReq(BaseModel):
 
 
 class ClonerQualityReq(BaseModel):
-    steps: int = 2
+    steps: int = 3
 
 
 @app.post("/api/cloner/quality")

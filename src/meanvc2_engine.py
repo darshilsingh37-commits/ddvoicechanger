@@ -159,13 +159,15 @@ class MeanVC2CloneEngine:
         self._init_stream_cache()
 
         # Audio controls & telemetry
-        self.n_steps = 2  # MeanVC2 2-step ODE (fast ~50ms), up to 4 max
+        self.n_steps = 3  # MeanVC2 3-step ODE (natural human timbre, ~85ms / 160ms)
         self.block_ms = 160
         self.gate_db = -54.0
         self.pitch_shift = 0.0
         self.formant_shift = 0.0
         self._pitch_in_tail = np.zeros(800, dtype=np.float32)
         self._pitch_out_tail: np.ndarray | None = None
+        self._hp_sos = signal.butter(2, 85.0, btype="highpass", fs=48000, output="sos")
+        self._hp_zi = np.zeros((self._hp_sos.shape[0], 2), dtype=np.float64)
         self._eq_sos: np.ndarray | None = None
         self._eq_zi: np.ndarray | None = None
         self.last_infer_ms = 0.0
@@ -207,6 +209,7 @@ class MeanVC2CloneEngine:
             self._silent_out_gain = 1.0
             self._pitch_in_tail = np.zeros(800, dtype=np.float32)
             self._pitch_out_tail = None
+            self._hp_zi.fill(0.0)
             if self._eq_zi is not None:
                 self._eq_zi.fill(0.0)
             self._init_stream_cache()
@@ -845,12 +848,14 @@ class MeanVC2CloneEngine:
                     out16 = self._apply_pitch_shift_16k(out16)
 
                 out48 = signal.resample_poly(out16.astype(np.float64), 3, 1).astype(np.float32)
+                y_hp, self._hp_zi = signal.sosfilt(self._hp_sos, out48.astype(np.float64), zi=self._hp_zi)
+                out48 = y_hp.astype(np.float32)
                 if self._eq_sos is not None and self._eq_zi is not None:
                     y64, self._eq_zi = signal.sosfilt(self._eq_sos, out48.astype(np.float64), zi=self._eq_zi)
                     out48 = y64.astype(np.float32)
                 # Keep dead silence truly clean between sentences without clipping speech tails
                 if db >= self.gate_db:
-                    self._silence_hangover = 3
+                    self._silence_hangover = 2
                     target_g = 1.0
                 elif self._silence_hangover > 0:
                     self._silence_hangover -= 1
@@ -863,7 +868,7 @@ class MeanVC2CloneEngine:
                     out48 = (out48 * ramp).astype(np.float32)
                     self._silent_out_gain = target_g
 
-                out48 = np.tanh(out48 * 0.96).astype(np.float32)
+                out48 = np.tanh(out48 * 0.88).astype(np.float32)
                 self._out_48k_fifo = np.concatenate([self._out_48k_fifo, out48])
 
             if len(self._out_48k_fifo) >= n:

@@ -589,8 +589,8 @@
           <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;">
             <label class="switch-lbl"><input id="cloneConsent" type="checkbox" checked /> I have speaker consent</label>
             <div class="chunk-pills" id="seedStepsPills">
-              <button class="chunk-pill active" data-steps="2">Fast Call (2)</button>
-              <button class="chunk-pill" data-steps="3">Balanced (3)</button>
+              <button class="chunk-pill" data-steps="2">Fast Call (2)</button>
+              <button class="chunk-pill active" data-steps="3">Balanced (3)</button>
               <button class="chunk-pill" data-steps="4">Studio HD (4)</button>
             </div>
           </div>
@@ -1410,7 +1410,7 @@
         return null;
       }
       const activeStepBtn = $("#seedStepsPills .chunk-pill.active");
-      const steps = activeStepBtn ? Number(activeStepBtn.dataset.steps) : 2;
+      const steps = activeStepBtn ? Number(activeStepBtn.dataset.steps) : 3;
       let baseName = $("#cloneName").value.trim() || (file ? file.name.replace(/\.[^.]+$/, "") : "Custom Voice");
       if (currentAnalysis?.two_speakers && selectedSpeakerKey !== "full") {
         const tag = selectedSpeakerKey === "voice_a" ? "Voice A" : "Voice B";
