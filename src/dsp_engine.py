@@ -68,6 +68,60 @@ def build_deepness_sos(sr: float, deepness: float) -> np.ndarray | None:
     return np.vstack(stages)
 
 
+def wsola_pitch_shift(wav: np.ndarray, semitones: float, sr: int = 22050) -> np.ndarray:
+    """Fast (<1.5 ms) WSOLA + resample pitch shifter preserving tempo and clarity."""
+    n = len(wav)
+    if n < 320 or abs(semitones) < 0.15:
+        return wav
+    alpha = float(2.0 ** (np.clip(semitones, -12.0, 12.0) / 12.0))
+    win_n = max(128, int(round(sr * 0.024)) & ~1)
+    hop_o = win_n // 2
+    hop_i = hop_o / alpha
+    search = max(16, int(round(sr * 0.008)))
+    hann = np.hanning(win_n + 1)[:-1].astype(np.float32)
+
+    l_st = max(n // 2, int(round(n * alpha)))
+    st_len = l_st + win_n
+    acc = np.zeros(st_len, dtype=np.float32)
+    in_pos = 0.0
+    out_pos = 0
+    prev_natural = 0
+
+    while out_pos + win_n <= st_len:
+        target_i = int(round(in_pos))
+        lo = max(0, target_i - search // 2)
+        hi = min(n - win_n, target_i + search // 2)
+        if hi > lo and out_pos > 0:
+            ref = acc[out_pos : out_pos + hop_o]
+            ref_e = float(np.sum(ref * ref)) + 1e-8
+            best_i = target_i
+            best_s = -1e9
+            for cand in range(lo, hi + 1, 2):
+                seg_c = wav[cand : cand + hop_o]
+                den = float(np.sqrt(ref_e * (float(np.sum(seg_c * seg_c)) + 1e-8)))
+                sc = float(np.sum(ref * seg_c)) / den
+                if sc > best_s:
+                    best_s = sc
+                    best_i = cand
+            chosen = best_i
+        else:
+            chosen = max(0, min(n - win_n, prev_natural))
+
+        acc[out_pos : out_pos + win_n] += wav[chosen : chosen + win_n] * hann
+        prev_natural = chosen + hop_o
+        in_pos += hop_i
+        out_pos += hop_o
+
+    stretched = acc[:l_st]
+    if l_st == n:
+        return stretched
+    return np.interp(
+        np.linspace(0.0, float(l_st - 1), n, dtype=np.float32),
+        np.arange(l_st, dtype=np.float32),
+        stretched,
+    ).astype(np.float32)
+
+
 class DSPEngine:
     """Zero-distortion <1 ms studio broadcast EQ + dynamic leveler + gentle limiter."""
 

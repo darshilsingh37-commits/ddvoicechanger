@@ -55,7 +55,7 @@ from src.call_monitor import CallMonitor
 from src.call_popup import CallOverlayManager
 from src.dsp_engine import DSP_PRESETS, DSPEngine, DSPPreset
 from src.hinglish_tts_engine import HinglishTtsEngine
-from src.meanvc2_engine import MeanVC2CloneEngine
+from src.seedvc_engine import SeedVCCloneEngine
 from src.rvc_xpu_engine import RVC_V2_PRESETS, RVCXpuEngine
 from src.speaker_diarizer import SpeakerDiarizer
 
@@ -80,7 +80,7 @@ class EngineState:
         configure_laptop_threads()
         self.router = AudioRouter()
         self.dsp = DSPEngine(sample_rate=48000)
-        self.clone_vc = MeanVC2CloneEngine(MODELS_DIR, ROOT_DIR / "voices")
+        self.clone_vc = SeedVCCloneEngine(MODELS_DIR, ROOT_DIR / "voices")
         self.clone_vc.load_saved_voices()
         self.diarizer = SpeakerDiarizer(ROOT_DIR, clone_engine=self.clone_vc)
         self.hinglish_tts = HinglishTtsEngine(MODELS_DIR)
@@ -924,7 +924,7 @@ def _serialize_voices() -> list[dict]:
 @app.get("/api/cloner/voices")
 def list_cloned_voices() -> dict:
     tts_dev = torch_dev_name()
-    dev_name = f"MeanVC2 (~50ms CPU) · IndicF5 ({tts_dev})"
+    dev_name = f"Seed-VC XLS-R ({tts_dev}) · IndicF5 ({tts_dev})"
     return {
         "voices": _serialize_voices(),
         "active_mode": STATE.mode,

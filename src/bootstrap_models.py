@@ -71,6 +71,11 @@ def main() -> int:
     _hf_sync("ASLP-lab/MeanVC2", "vocos.pt", mvc_dir / "vocos.pt")
     _hf_sync("lmzjms/wavlm-large", "wavlm_large_finetune.pth", mvc_dir / "wavlm_large_finetune.pth")
 
+    seed_dir = models / "cloner" / "seed_vc"
+    _hf_sync("Plachta/Seed-VC", "DiT_uvit_tat_xlsr_ema.pth", seed_dir / "DiT_uvit_tat_xlsr_ema.pth")
+    _hf_sync("Plachta/Seed-VC", "config_dit_mel_seed_uvit_xlsr_tiny.yml", seed_dir / "config_dit_mel_seed_uvit_xlsr_tiny.yml")
+    _hf_sync("Plachta/Seed-VC", "hift.pt", seed_dir / "hift.pt")
+
     _hf_sync("Saravananravi/indicf5-hinglish", "config.json", f5_dir / "config.json")
     _hf_sync("Saravananravi/indicf5-hinglish", "model.safetensors", f5_dir / "model.safetensors")
     _hf_sync("Aditya02/IndicF5", "checkpoints/vocab.txt", f5_dir / "vocab.txt")

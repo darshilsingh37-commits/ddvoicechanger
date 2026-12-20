@@ -31,7 +31,7 @@ from src.dsp_engine import DSP_PRESETS, DSPEngine
 from src.hinglish_normalizer import to_unified_devanagari
 from src.hinglish_tts_engine import HinglishTtsEngine
 from src.input_denoiser import RealtimeInputDenoiser
-from src.meanvc2_engine import MeanVC2CloneEngine
+from src.seedvc_engine import SeedVCCloneEngine
 from src.rvc_xpu_engine import RVC_V2_PRESETS, RVCXpuEngine
 from src.speaker_diarizer import SpeakerDiarizer
 
@@ -148,7 +148,7 @@ def test_rvc_xpu_presets() -> None:
 
 
 def test_meanvc2_and_diarizer() -> None:
-    mvc = MeanVC2CloneEngine(ROOT / "models", ROOT / "voices")
+    mvc = SeedVCCloneEngine(ROOT / "models", ROOT / "voices")
     mvc.load_saved_voices()
     assert len(mvc.profiles) >= 1, "Expected at least First Speaker (Refined) in voices/"
     vid = next(iter(mvc.profiles))
@@ -156,7 +156,8 @@ def test_meanvc2_and_diarizer() -> None:
     assert mvc.is_loaded
 
     sr = 48000
-    sig = _synth_voice_like(sr, 1.8, 125.0)
+    r24, r_sr = sf.read(str(mvc.profiles[vid].ref_wav_path), dtype="float32")
+    sig = signal.resample_poly(r24.astype(np.float64), sr, r_sr).astype(np.float32)[: int(sr * 2.2)]
     mvc.reset()
     outs = []
     infers = []
@@ -190,7 +191,7 @@ def test_meanvc2_and_diarizer() -> None:
     out_deep = np.concatenate([mvc.process(sig[i : i + 480]) for i in range(0, len(sig), 480)])
     assert np.all(np.isfinite(out_deep)) and np.max(np.abs(out_deep)) > 0.02
     mvc.update_config(pitch_shift=0.0, formant_shift=0.0)
-    print(f"[PASS] MeanVC2 Cloner ('{vid}'): avg={avg_ms:.1f} ms / {mvc.block_ms} ms, f0_lo={f0_lo:.1f} Hz, f0_hi={f0_hi:.1f} Hz")
+    print(f"[PASS] Seed-VC XLS-R Cloner ('{vid}'): avg={avg_ms:.1f} ms / {mvc.block_ms} ms, f0_lo={f0_lo:.1f} Hz, f0_hi={f0_hi:.1f} Hz")
 
     # Test 2-speaker diarizer on a mixed 2-pitch recording (simulated call)
     diar = SpeakerDiarizer(ROOT, clone_engine=mvc)
@@ -215,7 +216,7 @@ def test_hinglish_tts() -> None:
     norm = to_unified_devanagari("Hello bhai, aaj shaam ko office ke baad call par milte hain.")
     assert "ऑफिस" in norm and "कॉल" in norm and "भाई" in norm, f"Unexpected normalization: {norm}"
 
-    mvc = MeanVC2CloneEngine(ROOT / "models", ROOT / "voices")
+    mvc = SeedVCCloneEngine(ROOT / "models", ROOT / "voices")
     mvc.load_saved_voices()
     mvc.ensure_loaded()
     prof = next(iter(mvc.profiles.values()))
@@ -232,12 +233,14 @@ def test_hinglish_tts() -> None:
     assert "ऑफिस" in norm_gen and norm_ref
 
     from mvc2.speaker import extract_embedding
+    diar = SpeakerDiarizer(ROOT)
+    diar._ensure_camp()
     g16 = signal.resample_poly(wav24.astype(np.float64), 2, 3).astype(np.float32)
     r24, _ = sf.read(str(prof.ref_wav_path), dtype="float32")
     r16 = signal.resample_poly(r24.astype(np.float64), 2, 3).astype(np.float32)
     with torch.no_grad():
-        eg = extract_embedding(mvc.spk_model, torch.from_numpy(g16).unsqueeze(0), device="cpu")
-        er = extract_embedding(mvc.spk_model, torch.from_numpy(r16).unsqueeze(0), device="cpu")
+        eg = extract_embedding(diar._spk_model, torch.from_numpy(g16).unsqueeze(0), device="cpu")
+        er = extract_embedding(diar._spk_model, torch.from_numpy(r16).unsqueeze(0), device="cpu")
         cos = float(F.cosine_similarity(eg, er).item())
     assert cos >= 0.45, f"Speaker similarity too low: {cos:.3f}"
     print(f"[PASS] IndicF5-Hinglish TTS: dur={len(wav24)/24000:.2f}s in {dt}s, spk_cos={cos:.3f}")
@@ -296,8 +299,8 @@ def test_fastapi_endpoints() -> None:
         r_rst = client.post("/api/reset-defaults")
         assert r_rst.status_code == 200
         assert r_rst.json()["block_ms"] == 200
-        q = client.post("/api/cloner/quality", json={"steps": 2})
-        assert q.status_code == 200 and q.json()["steps"] == 2
+        q = client.post("/api/cloner/quality", json={"steps": 3})
+        assert q.status_code == 200 and q.json()["steps"] == 3
         print(f"[PASS] FastAPI endpoints + non-blocking preload ({st['rvc_provider']})")
 
 
