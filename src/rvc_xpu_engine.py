@@ -51,9 +51,9 @@ class RVCPreset:
 
 
 RVC_V2_PRESETS: dict[str, RVCPreset] = {
-    "indian_female": RVCPreset("indian_female", "tamil_female_v2.pth", 9.0, 1.0, -54.0, 200),
-    "indian_female_ai": RVCPreset("indian_female_ai", "ne_rvc_f01.pth", 9.5, 0.5, -54.0, 200),
-    "genz_cutie": RVCPreset("genz_cutie", "ne_rvc_f02.pth", 11.5, 2.0, -54.0, 200),
+    "indian_female": RVCPreset("indian_female", "tamil_female_v2.pth", 10.5, 1.0, -54.0, 200),
+    "indian_female_ai": RVCPreset("indian_female_ai", "ne_rvc_f01.pth", 11.0, 0.5, -54.0, 200),
+    "genz_cutie": RVCPreset("genz_cutie", "ne_rvc_f02.pth", 12.0, 2.0, -54.0, 200),
     "deep_bass": RVCPreset("deep_bass", "ne_rvc_m01.pth", -5.0, -1.5, -54.0, 200),
 }
 
@@ -402,7 +402,7 @@ class RVCXpuEngine:
             y64, self._eq_zi = signal.sosfilt(self._eq_sos, out48.astype(np.float64), zi=self._eq_zi)
             out48 = y64.astype(np.float32)
 
-        return np.tanh(out48 * 0.85).astype(np.float32)
+        return (0.90 * np.tanh(out48 / 0.90)).astype(np.float32)
 
     def process(self, audio_48k: np.ndarray) -> np.ndarray:
         n = len(audio_48k)
@@ -416,7 +416,8 @@ class RVCXpuEngine:
             while len(self._in_48k_buf) >= block_48k_n:
                 seg48 = self._in_48k_buf[:block_48k_n]
                 self._in_48k_buf = self._in_48k_buf[block_48k_n:]
-                seg16 = signal.resample_poly(seg48.astype(np.float64), 1, 3).astype(np.float32)
+                pad48 = np.pad(seg48.astype(np.float64), (36, 36), mode="edge")
+                seg16 = signal.resample_poly(pad48, 1, 3)[12:-12].astype(np.float32)
 
                 rms = float(np.sqrt(np.mean(seg16 * seg16) + 1e-12))
                 db = 20.0 * float(np.log10(rms + 1e-9))

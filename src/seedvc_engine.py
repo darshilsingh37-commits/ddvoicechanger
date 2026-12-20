@@ -226,9 +226,6 @@ class SeedVCCloneEngine:
             for k in smodel:
                 smodel[k].eval().to(self.device)
             smodel.cfm.estimator.setup_caches(max_batch_size=1, max_seq_length=4096)
-            if self.use_half:
-                smodel.cfm.estimator.half()
-                smodel.length_regulator.half()
 
             hift_cfg = yaml.safe_load(hift_cfg_path.read_text(encoding="utf-8"))
             f0_pred = ConvRNNF0Predictor(**hift_cfg["f0_predictor"])
@@ -251,6 +248,7 @@ class SeedVCCloneEngine:
             except Exception:
                 w2v_ext = Wav2Vec2FeatureExtractor.from_pretrained("facebook/wav2vec2-xls-r-300m")
                 w2v = Wav2Vec2Model.from_pretrained("facebook/wav2vec2-xls-r-300m")
+            w2v.encoder.layers = w2v.encoder.layers[:12]
             w2v.eval().to(self.device)
             if self.use_half:
                 w2v.half()
@@ -266,7 +264,7 @@ class SeedVCCloneEngine:
                     hop_size=sp["hop_length"],
                     win_size=sp["win_length"],
                     fmin=0,
-                    fmax=None,
+                    fmax=8000,
                     center=False,
                 )
 
@@ -285,17 +283,15 @@ class SeedVCCloneEngine:
         try:
             win_16k = int(round((self.ctx_ms + self.block_ms + self.pad_ms) * 16))
             dummy_16k = np.zeros(win_16k, dtype=np.float32)
-            w16 = torch.from_numpy(dummy_16k).unsqueeze(0).to(self.device)
             max_pf = int(2.2 * self.target_sr // self.hop_length)
-            dt = torch.float16 if self.use_half else torch.float32
-            mel2 = torch.zeros((1, 80, max_pf), device=self.device, dtype=dt)
-            style2 = torch.zeros((1, 192), device=self.device, dtype=dt)
-            p_cond = torch.zeros((1, max_pf, 512), device=self.device, dtype=dt)
+            mel2 = torch.zeros((1, 80, max_pf), device=self.device, dtype=torch.float32)
+            style2 = torch.zeros((1, 192), device=self.device, dtype=torch.float32)
+            p_cond = torch.zeros((1, max_pf, 512), device=self.device, dtype=torch.float32)
             tlen = int((win_16k / 16000.0) * self.target_sr / self.hop_length)
             with torch.inference_mode():
                 with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.use_half):
                     for _ in range(2):
-                        s_alt = self._xlsr_semantic(w16).float()
+                        s_alt = self._xlsr_semantic(dummy_16k)
                         cond = self._smodel.length_regulator(
                             s_alt, ylens=torch.LongTensor([tlen]).to(self.device), n_quantizers=3, f0=None
                         )[0]
@@ -310,47 +306,30 @@ class SeedVCCloneEngine:
         except Exception:
             pass
 
-    def _xlsr_semantic(self, wav16_t: torch.Tensor) -> torch.Tensor:
-        w2v_in = self._w2v_ext(
-            wav16_t.squeeze(0).cpu().numpy(),
-            sampling_rate=16000,
-            return_tensors="pt",
-        ).input_values.to(self.device)
-        if self.use_half:
-            w2v_in = w2v_in.half()
-        feats = self._w2v(w2v_in).last_hidden_state
-        return torch.nn.functional.pad(feats, (0, 0, 1, 0), "constant", 0)
+    def _xlsr_semantic(self, audio_16k: np.ndarray) -> torch.Tensor:
+        dtype = torch.float16 if self.use_half else torch.float32
+        inp = self._w2v_ext([audio_16k], return_tensors="pt", sampling_rate=16000).input_values.to(
+            device=self.device, dtype=dtype
+        )
+        return self._w2v(inp).last_hidden_state.float()
 
     def _extract_prompt(self, ref_wav_path: Path) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         self.ensure_loaded()
-        audio, sr = sf.read(str(ref_wav_path), dtype="float32")
-        if audio.ndim > 1:
-            audio = np.mean(audio, axis=1)
-        a22 = signal.resample_poly(audio, self.target_sr, sr).astype(np.float32) if sr != self.target_sr else audio
-        a16 = signal.resample_poly(audio, 16000, sr).astype(np.float32) if sr != 16000 else audio
+        raw22 = load_clean_audio(ref_wav_path, target_sr=self.target_sr, min_sec=0.45, max_sec=2.2, trim_db=30.0)
+        raw22_ctx, _ = prepare_short_prompt(raw22, self.target_sr, min_target_sec=1.55)
+        raw16 = signal.resample_poly(raw22_ctx, 16000, self.target_sr).astype(np.float32)
 
-        max_22 = self.target_sr * 12
-        if len(a22) > max_22:
-            a22 = a22[:max_22]
-            a16 = a16[: 16000 * 12]
-
-        w22 = torch.from_numpy(a22).unsqueeze(0).to(self.device)
-        w16 = torch.from_numpy(a16).unsqueeze(0).to(self.device)
+        ref22_t = torch.from_numpy(raw22_ctx).unsqueeze(0).to(self.device)
+        ref16_cpu = torch.from_numpy(raw16).unsqueeze(0)
 
         with torch.inference_mode():
-            fbank = torchaudio.compliance.kaldi.fbank(w16, num_mel_bins=80, dither=0, sample_frequency=16000)
+            s_ori = self._xlsr_semantic(raw16)
+            fbank = torchaudio.compliance.kaldi.fbank(ref16_cpu, num_mel_bins=80, dither=0, sample_frequency=16000)
             fbank = fbank - fbank.mean(dim=0, keepdim=True)
-            style = self._camp(fbank.unsqueeze(0))
-
-            mel = self._to_mel(w22)
-            s_ref = self._xlsr_semantic(w16)
-            if self.use_half:
-                mel = mel.half()
-                style = style.half()
-                s_ref = s_ref.half()
-
+            style = self._camp(fbank.unsqueeze(0).to(self.device))
+            mel = self._to_mel(ref22_t.float())
             prompt_cond = self._smodel.length_regulator(
-                s_ref, ylens=torch.LongTensor([mel.size(2)]).to(self.device), n_quantizers=3, f0=None
+                s_ori, ylens=torch.LongTensor([mel.size(2)]).to(self.device), n_quantizers=3, f0=None
             )[0]
 
         if hasattr(torch, "xpu") and self.device.type == "xpu":
@@ -570,15 +549,14 @@ class SeedVCCloneEngine:
 
         if self.pad_48k > 0:
             pad16 = int(round(self.pad_ms * 16))
-            audio_16k = np.concatenate([audio_16k, np.zeros(pad16, dtype=np.float32)])
+            audio_16k = np.pad(audio_16k, (0, pad16), mode="constant")
 
-        w16 = torch.from_numpy(audio_16k).unsqueeze(0).to(self.device)
-        target_len = int((len(audio_16k) / 16000.0) * self.target_sr / self.hop_length)
+        target_len = int(len(audio_16k) / 16000.0 * self.target_sr // self.hop_length)
         eff_cfg = 0.3 if steps <= 4 else 0.0
 
         with torch.inference_mode():
             with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.use_half):
-                s_alt = self._xlsr_semantic(w16).float()
+                s_alt = self._xlsr_semantic(audio_16k)
                 cond = self._smodel.length_regulator(
                     s_alt, ylens=torch.LongTensor([target_len]).to(self.device), n_quantizers=3, f0=None
                 )[0]
