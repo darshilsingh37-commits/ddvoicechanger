@@ -270,7 +270,7 @@ class EngineState:
             self.gate_db = self.clone_vc.gate_db
             self.block_ms = self.clone_vc.block_ms
             self.router.set_gate_db(self.gate_db)
-            self.router.set_processor(self.clone_vc.process)
+            self.router.set_processor(self.clone_vc.process, prebuffer_ms=480)
             return
         if mode not in MODE_LABELS:
             raise ValueError(f"Unknown mode: {mode}")
@@ -285,7 +285,7 @@ class EngineState:
                 self.gate_db = self.rvc.gate_db
                 self.block_ms = self.rvc.block_ms
                 self.router.set_gate_db(self.gate_db)
-                self.router.set_processor(self.rvc.process)
+                self.router.set_processor(self.rvc.process, prebuffer_ms=300)
                 return
             if self.rvc_status == "error":
                 raise ValueError(self.rvc_error or "Neural RVC v2 engine failed to initialize.")
@@ -299,7 +299,7 @@ class EngineState:
         self.dsp.reset()
         self.dsp.set_preset(DSPPreset(**vars(p)))
         self.router.set_gate_db(self.gate_db)
-        self.router.set_processor(self.dsp.process)
+        self.router.set_processor(self.dsp.process, prebuffer_ms=80)
 
     def apply_mode(self, mode: str, blocking: bool = True) -> bool:
         """Apply voice mode cleanly; returns True if still warming up asynchronously."""
@@ -450,8 +450,8 @@ class EngineState:
                 raise RuntimeError("No valid microphone or CABLE Input device found.")
 
             prebuf = (
-                440 if (self.mode.startswith("clone:") or (self.mode in RVC_MODES and self.rvc is not None))
-                else 80
+                480 if self.mode.startswith("clone:")
+                else (300 if (self.mode in RVC_MODES and self.rvc is not None) else 80)
             )
             self.router.start(
                 input_device=self.input_idx,

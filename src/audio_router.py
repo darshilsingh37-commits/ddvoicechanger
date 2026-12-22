@@ -304,9 +304,21 @@ class AudioRouter:
         with self._buf_lock:
             self._inject_buf = np.zeros(0, dtype=np.float32)
 
-    def set_processor(self, fn: Callable[[np.ndarray], np.ndarray]) -> None:
+    def set_processor(self, fn: Callable[[np.ndarray], np.ndarray], prebuffer_ms: int | None = None) -> None:
         with self._lock:
             self._processor = fn
+        if prebuffer_ms is not None:
+            self.set_prebuffer_ms(prebuffer_ms)
+
+    def set_prebuffer_ms(self, prebuffer_ms: int) -> None:
+        target = max(960 * 4, int(round(prebuffer_ms * SAMPLE_RATE / 1000.0)))
+        with self._buf_lock:
+            self._prebuffer_samples = target
+            self._max_buf_samples = max(int(SAMPLE_RATE * 1.10), int(round((prebuffer_ms + 500) * SAMPLE_RATE / 1000.0)))
+            if len(self._out_buf) < target:
+                self._out_primed = False
+            if len(self._mon_buf) < target:
+                self._mon_primed = False
 
     def start(
         self,
@@ -377,6 +389,7 @@ class AudioRouter:
                 break
 
         prebuffer_samples = max(block_size * 4, int(round(prebuffer_ms * SAMPLE_RATE / 1000.0)))
+        self._prebuffer_samples = prebuffer_samples
 
         def _in_cb(indata: np.ndarray, frames: int, time_info, status) -> None:
             mono = indata.mean(axis=1).astype(np.float32) if indata.shape[1] > 1 else indata[:, 0].copy()
@@ -394,7 +407,7 @@ class AudioRouter:
                 buf: np.ndarray = getattr(self, buf_attr)
                 primed: bool = getattr(self, primed_attr)
                 if not primed:
-                    if len(buf) < prebuffer_samples:
+                    if len(buf) < self._prebuffer_samples:
                         return np.zeros(frames, dtype=np.float32)
                     setattr(self, primed_attr, True)
 
@@ -417,6 +430,7 @@ class AudioRouter:
                     return chunk
                 else:
                     self.underruns += 1
+                    setattr(self, primed_attr, False)
                     last_val = getattr(self, last_attr)
                     chunk = np.zeros(frames, dtype=np.float32)
                     if abs(last_val) > 1e-5:
