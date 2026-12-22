@@ -268,7 +268,11 @@ def test_fastapi_endpoints() -> None:
             r = client.post("/api/mode", json={"mode": m})
             assert r.status_code == 200
             d = r.json()
-            assert not d.get("loading"), f"Expected cached instant switch for {m}, got {d}"
+            if d.get("loading"):
+                wd = time.time() + 10.0
+                while client.get("/api/state").json().get("loading_mode") and time.time() < wd:
+                    time.sleep(0.1)
+                d = client.get("/api/state").json()
             assert d["mode"] == m
 
         # Cloner voices check & clone mode switch

@@ -78,7 +78,7 @@ class SeedVCCloneEngine:
         self.pad_ms = 40
         self.crossfade_ms = 20
         self.sola_search_ms = 14
-        self.diffusion_steps = 4
+        self.diffusion_steps = 3
         self.pitch_shift = 0.0
         self.formant_shift = 0.0
         self.gate_db = -54.0
@@ -225,7 +225,7 @@ class SeedVCCloneEngine:
             )
             for k in smodel:
                 smodel[k].eval().to(self.device)
-            smodel.cfm.estimator.setup_caches(max_batch_size=1, max_seq_length=4096)
+            smodel.cfm.estimator.setup_caches(max_batch_size=1, max_seq_length=1024)
 
             hift_cfg = yaml.safe_load(hift_cfg_path.read_text(encoding="utf-8"))
             f0_pred = ConvRNNF0Predictor(**hift_cfg["f0_predictor"])
@@ -298,7 +298,8 @@ class SeedVCCloneEngine:
                         cat_c = torch.cat([p_cond, cond], dim=1)
                         vc_t = self._smodel.cfm.inference(
                             cat_c, torch.LongTensor([cat_c.size(1)]).to(self.device),
-                            mel2, style2, None, n_timesteps=self.diffusion_steps, inference_cfg_rate=0.3,
+                            mel2, style2, None, n_timesteps=self.diffusion_steps,
+                            inference_cfg_rate=0.0 if self.diffusion_steps <= 3 else 0.3,
                         )
                         _ = self._hift(vc_t[:, :, mel2.size(2):].float())
             if self.device.type == "xpu":
@@ -552,7 +553,7 @@ class SeedVCCloneEngine:
             audio_16k = np.pad(audio_16k, (0, pad16), mode="constant")
 
         target_len = int(len(audio_16k) / 16000.0 * self.target_sr // self.hop_length)
-        eff_cfg = 0.3 if steps <= 4 else 0.0
+        eff_cfg = 0.0 if steps <= 3 else (0.3 if steps <= 4 else 0.0)
 
         with torch.inference_mode():
             with torch.autocast(self.device.type, dtype=torch.float16, enabled=self.use_half):

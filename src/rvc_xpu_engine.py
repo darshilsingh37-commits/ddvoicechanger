@@ -225,6 +225,13 @@ class RVCXpuEngine:
         if not ckpt_path.exists():
             raise FileNotFoundError(f"Missing RVC v2 checkpoint {ckpt_path}. Run setup / bootstrap_models.")
 
+        # Keep at most 1 inactive RVC model cached to avoid laptop RAM/XPU bloat
+        if len(self._synthesizers) >= 2:
+            for old_pid in [k for k in list(self._synthesizers) if k != self.active_preset_id][:1]:
+                self._synthesizers.pop(old_pid, None)
+            if self.device.type == "xpu":
+                torch.xpu.empty_cache()
+
         ck = torch.load(ckpt_path, map_location="cpu", weights_only=True)
         cfg = ck["config"]
         use_f0 = bool(ck.get("f0", 1))

@@ -220,23 +220,10 @@ class EngineState:
                 self.rvc_provider = eng.provider_name
                 if self.mode in RVC_MODES:
                     self._apply_mode_sync(self.mode)
-                # Warm remaining presets so ALL 4 AI cards switch in <5 ms once AI Ready
-                for pid in RVC_MODES:
-                    if pid != init_pid and not self._shutting_down:
-                        try:
-                            eng.ensure_loaded(pid)
-                        except Exception:
-                            pass
                 self.rvc_status = "ready"
             except Exception as exc:
                 self.rvc_error = str(exc)
                 self.rvc_status = "error"
-            # Warm MeanVC2 in background if saved cloned voices exist
-            if len(self.clone_vc.profiles) > 0 and not self._shutting_down:
-                try:
-                    self.clone_vc.ensure_loaded()
-                except Exception:
-                    pass
 
         threading.Thread(target=_run, daemon=True).start()
 
